@@ -1,0 +1,34 @@
+# Netlify settings for Scam Slayer.
+# Netlify hosts the web page (index.html). The Python backend (app.py) cannot run on Netlify,
+# so it stays on Render and Netlify forwards the API calls to it.
+
+[build]
+  # Copy only index.html into "dist" so app.py and other project files are never published.
+  command = "mkdir -p dist && cp index.html dist/index.html"
+  publish = "dist"
+
+# STEP: replace https://YOUR-SERVICE.onrender.com below with your own Render address (3 places).
+[[redirects]]
+  from = "/api/*"
+  to = "https://YOUR-SERVICE.onrender.com/api/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/ask"
+  to = "https://YOUR-SERVICE.onrender.com/ask"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/health"
+  to = "https://YOUR-SERVICE.onrender.com/health"
+  status = 200
+  force = true
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    X-Frame-Options = "SAMEORIGIN"

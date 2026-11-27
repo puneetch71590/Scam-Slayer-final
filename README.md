@@ -88,7 +88,7 @@ Notes: the free Render service sleeps when idle, so the first chat after a break
 
 ## Better translations with a Gemini key
 
-Gemini can improve translations of the page, scenario cards and non-English chat answers. To enable it, add `GEMINI_API_KEY` in the server environment:
+Gemini can improve translations of the page, scenario cards . To enable it, add `GEMINI_API_KEY` in the server environment:
 
 - **Render:** open your service → **Environment** → **Add Environment Variable**. Set the key to `GEMINI_API_KEY` and paste your Google AI Studio key as its value. The `render.yaml` Blueprint also declares this variable as a secret (`sync: false`).
 - **Local development:** add `GEMINI_API_KEY=your_key` to your private `a.env` file.

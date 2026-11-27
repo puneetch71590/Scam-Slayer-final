@@ -280,7 +280,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 CHAT_AUTH_MODE = os.getenv("CHAT_AUTH_MODE", "x-api-key").strip().lower()
 PORT = env_int("PORT", 5001)
 # 127.0.0.1 = only this Mac.  0.0.0.0 = other devices on the same network too.
-HOST = os.getenv("HOST", "0.0.0.0").strip() or "0.0.0.0"
+HOST = os.getenv("HOST", "127.0.0.1").strip() or "127.0.0.1"
 # Optional shared password that people on the network must enter to chat.
 ACCESS_CODE = os.getenv("ACCESS_CODE", "").strip()
 # Every situation is judged on its own by default. Set SEND_HISTORY=true to let the AI see earlier messages.
@@ -1311,34 +1311,16 @@ def translate_prompt(lang):
 
 
 def translate_batch(lang, batch):
-    """Ask the AI to translate {key: english}. Returns {key: translation} for the keys it handled well.
-    Gemini is used when a Gemini key is set (better for Indian languages); Groq is the back-up."""
+    """Translate {key: english} using Gemini only. Groq is reserved for chatbot requests."""
     system = translate_prompt(lang)
     user = json.dumps(batch, ensure_ascii=False)
-    answer = None
-    if gemini_ready():
-        try:
-            answer = gemini_text(system, user)
-        except GeminiError as problem:
-            app.logger.warning("Gemini translation to %s failed (%s: %s).%s", lang, problem.status, problem,
-                               " Trying Groq." if key_is_configured() else "")
-            if not key_is_configured():
-                raise RuntimeError("gemini: %s" % problem)
-    if answer is None:
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ]
-        use_json = USING_GROQ and GROQ_JSON_MODE
-        model = GROQ_TRANSLATE_MODEL if USING_GROQ else None
-        upstream = call_ai(messages, use_json, model)
-        if use_json and upstream.status_code == 400:
-            upstream = call_ai(messages, False, model)
-        if not upstream.ok:
-            raise RuntimeError("upstream %s" % upstream.status_code)
-        answer, problem = extract_answer(upstream)
-        if problem:
-            raise RuntimeError(problem)
+    if not gemini_ready():
+        raise RuntimeError("Gemini translation is not configured. Add GEMINI_API_KEY in Render Environment.")
+    try:
+        answer = gemini_text(system, user)
+    except GeminiError as problem:
+        app.logger.warning("Gemini translation to %s failed (%s: %s).", lang, problem.status, problem)
+        raise RuntimeError("gemini: %s" % problem)
     data = parse_ai_json(answer)
     if not isinstance(data, dict):
         raise RuntimeError("bad translation format")
@@ -1691,11 +1673,6 @@ def ask():
 
     # 7. Build the final card: verdict badge + reason + red flags + steps, all with emojis
     result = build_result(answer, question)
-    if lang != "en" and gemini_ready():
-        try:
-            gemini_polish_result(result, lang)      # better wording in the chosen language (kept as is if Gemini fails)
-        except Exception:                            # never let the polish step break an answer
-            app.logger.exception("Gemini polish step failed; using the first answer.")
     if DEBUG_RESPONSES:
         app.logger.info("DEBUG final verdict=%s flags=%d steps=%d",
                         result["verdict"], len(result["red_flags"]), len(result["steps"]))

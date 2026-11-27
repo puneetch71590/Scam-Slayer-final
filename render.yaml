@@ -26,3 +26,11 @@ services:
         sync: false
       - key: ADMIN_KEY
         sync: false
+      # Optional: add your Google Gemini API key in Render's Environment settings.
+      # Get a key from https://aistudio.google.com/apikey. Keep it secret; never put it in index.html.
+      # Gemini improves translations for the website, scenario cards and non-English chat answers.
+      - key: GEMINI_API_KEY
+        sync: false
+      # Optional: set a specific Gemini model. If omitted, the app tries its built-in model list.
+      # - key: GEMINI_MODEL
+      #   value: gemini-2.5-flash

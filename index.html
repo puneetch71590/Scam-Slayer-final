@@ -1037,6 +1037,8 @@
     .dash-types { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
     .dash-types div { border-left: 3px solid var(--saffron); background: rgba(255,255,255,0.05); border-radius: 8px; padding: 8px 12px; font-size: 0.92rem; } .dash-types b { display: block; }
     .dash-steps { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+    /* Gemini key box in the language menu */
+    #gem-status.ok { color: #2ee59d; } #gem-status.err { color: #ff8a95; }
 </style>
 </head>
 <body>
@@ -1245,9 +1247,6 @@
             </select></div>
           <div class="field"><label for="poster-theme">Style</label>
             <select id="poster-theme"><option value="dark">Dark (looks best on phones)</option><option value="light">Light (best for printing)</option></select></div>
-          <div class="field"><label for="poster-link">🔒 Chatbot link on the poster (set by the admin)</label>
-            <input type="text" id="poster-link" autocomplete="off" readonly placeholder="Loading…"></div>
-          <div class="error-text" id="poster-link-note"></div>
           <div class="poster-actions">
             <button class="btn-solid" id="poster-download" type="button">Download PNG</button>
             <button class="small-btn" id="poster-print" type="button">Print / Save as PDF</button>
@@ -1308,7 +1307,8 @@
   <div class="sheet modal" id="lang-modal" role="dialog" aria-modal="true"><div class="sheet-panel"><h3>Choose your language</h3>
     <p class="note" style="margin:0 0 10px">Hard words are shown like निर्णय/Decision so they are easy to follow. Chat answers use the same language.</p>
     <input type="text" id="lang-search" autocomplete="off" placeholder="Search a language" aria-label="Search a language">
-    <div id="lang-grid"></div><div class="poster-actions"><button class="small-btn" type="button" data-close>Close</button></div></div></div>
+    <div id="lang-grid"></div>
+    <div class="poster-actions"><button class="small-btn" type="button" data-close>Close</button></div></div></div>
   <div class="sheet modal" id="redact" role="dialog" aria-modal="true"><div class="sheet-panel"><h3>Hide private details</h3>
     <p class="note" style="margin:0 0 10px">Drag over any phone number, account number, PIN or OTP to cover it with a black box.</p>
     <canvas id="redact-canvas" class="redact-canvas"></canvas>
@@ -2881,7 +2881,8 @@
           fitW: 0.40, fitH: 0.30, cy: 0.5,
           glyph: 0.045, minGlyph: 5,
           label: null, labelSize: 0.3,
-          pushRadius: 0.38,
+          pushRadius: 0.95,                       // how far from the cursor the digits feel it (bigger = more sensitive)
+          borderRun: false,                       // a light that runs around the shield border
           interactive: true, eventTarget: null
         }, options || {});
         this.w = 0; this.h = 0; this.dpr = 1;
@@ -3039,7 +3040,7 @@
         // different speeds.
         [this.lock, this.orbit, this.ripple, this.outline, this.inset, this.amb].forEach(function (list) {
           list.forEach(function (p) {
-            p.ox = 0; p.oy = 0; p.vx = 0; p.vy = 0;
+            p.ox = 0; p.oy = 0; p.vx = 0; p.vy = 0; p.hold = 0;
             p.k = 0.8 + Math.random() * 0.5;
           });
         });
@@ -3109,16 +3110,6 @@
           }
           if (e.pointerType === "mouse") {
             const rect = self.canvas.getBoundingClientRect();
-            // Remember how far the cursor moved, so digits can be pushed that way
-            const px = e.clientX - rect.left;
-            const py = e.clientY - rect.top;
-            if (self.pointer.active) {
-              self.pushX += px - self.pointer.x;
-              self.pushY += py - self.pointer.y;
-            }
-            self.pointer.x = px;
-            self.pointer.y = py;
-            self.pointer.active = true;
             self.yawT = clamp(((e.clientX - rect.left) / rect.width - 0.5) * 1.2, -0.7, 0.7);
             self.pitchT = clamp(((e.clientY - rect.top) / rect.height - 0.5) * 0.7, -0.4, 0.4);
             self.hovering = true;
@@ -3141,7 +3132,27 @@
           target.classList.remove("grabbing");
           try { target.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
         };
-        this.onLeave = function () { self.hovering = false; self.pointer.active = false; };
+        this.onLeave = function () { self.hovering = false; };
+        // The digits feel the cursor even when it is OUTSIDE the logo, up to `margin` pixels away.
+        this.onWinMove = function (e) {
+          if (e.pointerType && e.pointerType !== "mouse") return;
+          if (self.dragging || self.dead || !self.visible) return;
+          const rect = self.canvas.getBoundingClientRect();
+          if (!rect.width || !rect.height) return;
+          const margin = Math.max(160, Math.min(rect.width, rect.height) * 0.6);
+          const near = e.clientX > rect.left - margin && e.clientX < rect.right + margin &&
+                       e.clientY > rect.top - margin && e.clientY < rect.bottom + margin;
+          if (!near) { self.pointer.active = false; return; }
+          const px = e.clientX - rect.left, py = e.clientY - rect.top;
+          if (self.pointer.active) {
+            self.pushX += px - self.pointer.x;       // how far the cursor moved, so digits are pushed that way
+            self.pushY += py - self.pointer.y;
+          }
+          self.pointer.x = px; self.pointer.y = py; self.pointer.active = true;
+        };
+        this.onWinLeave = function () { self.pointer.active = false; };
+        window.addEventListener("pointermove", this.onWinMove, { passive: true });
+        document.addEventListener("mouseleave", this.onWinLeave);
 
         target.addEventListener("pointermove", this.onMove);
         target.addEventListener("pointerdown", this.onDown);
@@ -3179,6 +3190,8 @@
         if (this.frame) cancelAnimationFrame(this.frame);
         if (this.ro) this.ro.disconnect();
         if (this.io) this.io.disconnect();
+        if (this.onWinMove) window.removeEventListener("pointermove", this.onWinMove);
+        if (this.onWinLeave) document.removeEventListener("mouseleave", this.onWinLeave);
         if (this.target) {
           this.target.removeEventListener("pointermove", this.onMove);
           this.target.removeEventListener("pointerdown", this.onDown);
@@ -3233,15 +3246,17 @@
           this.pushY = 0;
           this.mvx += (rawX - this.mvx) * 0.4;   // smoothed so the push feels fluid
           this.mvy += (rawY - this.mvy) * 0.4;
-          pushing = this.pointer.active && !this.dragging && Math.hypot(this.mvx, this.mvy) > 50;
+          pushing = this.pointer.active && !this.dragging && Math.hypot(this.mvx, this.mvy) > 12;   // even a slow move disturbs the digits
         }
         const mvx = this.mvx, mvy = this.mvy;
         const px = this.pointer.x, py = this.pointer.y;
-        const rad = Math.max(R * o.pushRadius, 28);   // how wide the push reaches
-        const maxOffset = rad * 2.6;                    // how far a digit may travel
-        const PUSH_GAIN = 0.5;                          // how strongly digits follow the cursor
-        const SPRING = 28;                              // how strongly digits return home
-        const DAMP = 7;                                 // friction (small wobble when returning)
+        const rad = Math.max(R * o.pushRadius * 0.5, 30); // half the previous disturbance radius
+        const PUSH_GAIN = 1.0;                          // how strongly digits follow the cursor
+        const FALLOFF = 1.3;                            // 1 = the push fades evenly with distance, 2 = only close digits move
+        const SCATTER = 0.06;                           // digits are also flicked away from the cursor a little
+        const SPRING = 5.0;                             // how strongly digits return home (was 28: smaller = slower return)
+        const DAMP = 2.0;                               // friction (smaller = the digits float and wobble for longer)
+        const speedNow = Math.hypot(mvx, mvy);
 
         ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
         ctx.clearRect(0, 0, w, h);
@@ -3269,20 +3284,22 @@
               const ddy = sy + p.oy - py;
               const d2 = ddx * ddx + ddy * ddy;
               if (d2 < rad * rad) {
-                let fall = 1 - Math.sqrt(d2) / rad;
-                fall *= fall;
+                const dist = Math.sqrt(d2) || 1;
+                const fall = Math.pow(1 - dist / rad, FALLOFF);
                 const m = Math.min(1, fall * PUSH_GAIN);
-                // Digits near the cursor are dragged along its direction of movement
-                p.vx += (mvx - p.vx) * m;
-                p.vy += (mvy - p.vy) * m;
+                // Digits near the cursor are dragged along its direction of movement (and flicked outward a little)
+                p.vx += (mvx - p.vx) * m + (ddx / dist) * speedNow * fall * SCATTER;
+                p.vy += (mvy - p.vy) * m + (ddy / dist) * speedNow * fall * SCATTER;
+                p.hold = 0; // begin returning immediately after the disturbance
               }
             }
-            // Spring: pulls the digit back to its place once the cursor is gone
+            // Start easing back immediately; keep the original spring and damping
+            // values so the total return duration stays unchanged.
             const spring = SPRING * p.k;
             p.vx += (-spring * p.ox - DAMP * p.vx) * dt;
             p.vy += (-spring * p.oy - DAMP * p.vy) * dt;
-            p.ox = clamp(p.ox + p.vx * dt, -maxOffset, maxOffset);
-            p.oy = clamp(p.oy + p.vy * dt, -maxOffset, maxOffset);
+            p.ox += p.vx * dt;
+            p.oy += p.vy * dt;
             if (Math.abs(p.ox) < 0.01 && Math.abs(p.oy) < 0.01 && Math.abs(p.vx) < 0.05 && Math.abs(p.vy) < 0.05) {
               p.ox = 0; p.oy = 0; p.vx = 0; p.vy = 0;
             }
@@ -3434,6 +3451,45 @@
           draw(p, p.b * (0.85 + 0.15 * Math.sin(time * 2.8 + p.ph)) + pulse * 0.3);
         }
 
+        // 7) A bright light runs around the shield's border (two lights, opposite each other)
+        if (o.borderRun && out.length > 8) {
+          const n = out.length;
+          let cum = this._cum;
+          if (!cum || cum.length !== n + 1) cum = this._cum = new Float32Array(n + 1);
+          for (let i = 1; i <= n; i++) {
+            const a = out[i - 1], b = out[i % n];
+            cum[i] = cum[i - 1] + Math.hypot(b.hx - a.hx, b.hy - a.hy);
+          }
+          const total = cum[n];
+          if (total > 20) {
+            this.runT = (this.runT || 0) + dt * (REDUCE_MOTION ? 0.03 : 0.17) * Math.min(this.speed, 3);   // laps per second
+            const at = function (d) {
+              d = ((d % total) + total) % total;
+              let lo = 0, hi = n;
+              while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (cum[mid] <= d) lo = mid; else hi = mid; }
+              const a = out[lo], b = out[(lo + 1) % n], t = (d - cum[lo]) / ((cum[lo + 1] - cum[lo]) || 1);
+              return [a.hx + (b.hx - a.hx) * t, a.hy + (b.hy - a.hy) * t];
+            };
+            const lw = Math.max(1.6, R * 0.017), tailLen = total * 0.22, STEPS = 26;
+            ctx.lineCap = "round"; ctx.lineJoin = "round";
+            for (let c = 0; c < 2; c++) {
+              const head = ((this.runT + c * 0.5) % 1) * total;
+              let prev = at(head - tailLen);
+              for (let s = 1; s <= STEPS; s++) {
+                const t = s / STEPS, pt = at(head - tailLen * (1 - t)), k = t * t * t;
+                ctx.beginPath(); ctx.moveTo(prev[0], prev[1]); ctx.lineTo(pt[0], pt[1]);
+                ctx.strokeStyle = "rgb(" + Math.round(46 + 209 * k) + "," + Math.round(229 + 26 * k) + "," + Math.round(157 + 98 * k) + ")";
+                ctx.globalAlpha = 0.16 * t; ctx.lineWidth = lw * 4.5; ctx.stroke();                          // soft glow
+                ctx.globalAlpha = Math.min(1, 0.15 + 0.85 * t * t); ctx.lineWidth = lw * (0.5 + 0.9 * t); ctx.stroke();   // bright core
+                prev = pt;
+              }
+              const hd = at(head), gl = R * 0.34;
+              ctx.globalAlpha = 0.9;
+              ctx.drawImage(STAR_SPRITES[6][0], hd[0] - gl / 2, hd[1] - gl / 2, gl, gl);                      // glowing head
+            }
+          }
+        }
+
         ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = "source-over";
       }
@@ -3447,7 +3503,7 @@
       lockSpacing: 0.03, orbit: 0, detail: true, outline: 200, inset: 120, ambient: 150,
       label: ["SCAM", "SLAYER"], labelSize: 0.31,
       fitW: 0.44, fitH: 0.42, cy: 0.5, glyph: 0.045, minGlyph: 5,
-      eventTarget: document.getElementById("hero-logo")
+      eventTarget: document.getElementById("hero-logo"), borderRun: true
     });
     const headShield = new GalaxyLogo(document.getElementById("head-canvas"), STATIC_SMALL);
     new GalaxyLogo(document.getElementById("nav-logo"), STATIC_SMALL);
@@ -3792,7 +3848,7 @@
       box.appendChild(actions);
 
       messagesEl.appendChild(box);
-      welcomeShield = new GalaxyLogo(canvas, Object.assign({}, STATIC_BIG, { interactive: true, static: false }));
+      welcomeShield = new GalaxyLogo(canvas, Object.assign({}, STATIC_BIG, { interactive: true, static: false, borderRun: true }));
       welcomeShield.speedTarget = isBusy ? 4.5 : 1;
     }
 
@@ -4406,9 +4462,8 @@
     const posterCanvas = document.getElementById("poster-canvas");
     const posterLang = document.getElementById("poster-lang");
     const posterTheme = document.getElementById("poster-theme");
-    const posterLink = document.getElementById("poster-link");
+    const posterLink = { value: "" };
     const posterTeam = { value: "" };
-    const posterLinkNote = document.getElementById("poster-link-note");
     let posterReady = false;
 
     function wrapLines(ctx, text, maxWidth) {
@@ -4568,33 +4623,20 @@
       if (!posterReady) {
         posterReady = true;
         try { posterTeam.value = localStorage.getItem("posterTeam") || ""; } catch (e) { /* ignore */ }
-        // The poster link is set by the admin on the server (POSTER_URL). Visitors can only read it.
         posterLink.value = window.location.origin + window.location.pathname.replace(/index\.html$/, "");
         fetch("/api/config").then(function (r) { return r.json(); }).then(function (cfg) {
-          if (cfg && cfg.poster_url) { posterLink.value = cfg.poster_url; drawPoster(); updateLinkNote(); }
-        }).catch(function () { /* keep the page's own address */ });
-        const adminBtn = document.createElement("button");
-        async function verifyAdmin(key) {
-          try { const r = await fetch("/api/stats", { headers: { "X-Admin-Key": key } }); return r.ok; } catch (e) { return false; }
-        }
-        adminBtn.addEventListener("click", async function () {
-          let key = adminKey();
-          if (!key || !(await verifyAdmin(key))) {
-            key = (window.prompt("Admin key:") || "").trim();
-            if (!key) return;
-            if (!(await verifyAdmin(key))) { window.alert("That admin key is not correct."); return; }
-            try { sessionStorage.setItem("adminKey", key); } catch (e) { /* ignore */ }
+          if (cfg && cfg.poster_url) {
+            posterLink.value = cfg.poster_url;
+            drawPoster();
           }
-          posterLink.removeAttribute("readonly");
-          posterLink.focus();
-          adminBtn.hidden = true;
-          updateLinkNote();
-        });
+        }).catch(function () { /* keep the page's own address */ });
         ["input", "change"].forEach(function (evt) {
-          [posterLang, posterTheme, posterLink].forEach(function (ctrl) { ctrl.addEventListener(evt, function () {
-            try { localStorage.setItem("posterTeam", posterTeam.value); } catch (e) { /* ignore */ }
-            drawPoster(); updateLinkNote();
-          }); });
+          [posterLang, posterTheme].forEach(function (ctrl) {
+            ctrl.addEventListener(evt, function () {
+              try { localStorage.setItem("posterTeam", posterTeam.value); } catch (e) { /* ignore */ }
+              drawPoster();
+            });
+          });
         });
         document.getElementById("poster-download").addEventListener("click", function () {
           posterCanvas.toBlob(function (blob) {
@@ -4617,17 +4659,10 @@
           });
         }
       }
-      updateLinkNote();
       drawPoster();
       if (document.fonts && document.fonts.ready) document.fonts.ready.then(drawPoster);
     }
-    function updateLinkNote() {
-      const v = posterLink.value.trim();
-      const local = /^(https?:\/\/)?(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(v);
-      posterLinkNote.textContent = !v ? "Paste your public chatbot link here." : local ? (posterLink.readOnly ? "⚠ The admin has not set the public poster link yet." : "⚠ This looks like a local link. Replace it with your public link so it opens for anyone.") : "";
-    }
 
-    // ------------------------------------------------------------------
     // Team results page (10-day test) + automatic bot self-test
     // ------------------------------------------------------------------
     const resultsEl = document.getElementById("results-body");
@@ -4896,7 +4931,7 @@ function loadScriptFont(script) {
       while (next < batches.length) {
         const b = batches[next++], strings = {}; b.forEach(function (it) { strings[it.key] = it.en; });
         try {
-          const r = await fetch("/api/translate", { signal: (window.AbortSignal && AbortSignal.timeout) ? AbortSignal.timeout(5000) : undefined, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lang: code, strings: strings }) });
+          const r = await fetch("/api/translate", { signal: (window.AbortSignal && AbortSignal.timeout) ? AbortSignal.timeout(20000) : undefined, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lang: code, strings: strings }) });
           const d = await r.json().catch(function () { return null; });
           if (r.ok && d && d.ok) { Object.keys(d.strings || {}).forEach(function (k) { m[k] = d.strings[k]; }); missing += (d.missing || []).length; } else missing += b.length;
         } catch (e) { missing += b.length; }
@@ -4933,7 +4968,7 @@ function loadScriptFont(script) {
   const ATTRS = ["placeholder", "aria-label", "title"];
   function attrPass(root) {
     const els = root.querySelectorAll ? root.querySelectorAll("[placeholder],[aria-label],[title]") : [];
-    return Array.prototype.slice.call(els).filter(function (e) { return !e.closest(".lang-btn"); });
+    return Array.prototype.slice.call(els).filter(function (e) { return !e.closest(".lang-btn,[data-notr]"); });
   }
   async function process(nodes, attrEls) {
     nodes.forEach(prep);
@@ -4987,8 +5022,11 @@ function loadScriptFont(script) {
       b.addEventListener("click", function () { $id("lang-modal").classList.remove("open"); setLanguage(l.c); }); g.appendChild(b);
     });
   }
-  function openLang() { $id("lang-search").value = ""; buildGrid(); $id("lang-modal").classList.add("open"); setTimeout(function () { $id("lang-search").focus(); }, 40); }
+  function openLang() {
+    $id("lang-search").value = ""; buildGrid(); $id("lang-modal").classList.add("open"); setTimeout(function () { $id("lang-search").focus(); }, 40);
+  }
   $id("lang-btn").addEventListener("click", openLang); $id("lang-search").addEventListener("input", buildGrid);
+
   document.addEventListener("click", function (e) { const m = e.target.closest && e.target.closest(".modal"); if (m && (e.target === m || e.target.closest("[data-close]"))) m.classList.remove("open"); });
   document.addEventListener("keydown", function (e) { if (e.key === "Escape") document.querySelectorAll(".modal.open").forEach(function (m) { m.classList.remove("open"); }); });
   const saved = save("ss.lang"); if (saved && saved !== "en" && LANG_BY[saved]) setTimeout(function () { setLanguage(saved, true); }, 300);

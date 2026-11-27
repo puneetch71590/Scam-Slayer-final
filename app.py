@@ -248,6 +248,10 @@ DEFAULT_VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
 GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", DEFAULT_VISION_MODEL).strip() or DEFAULT_VISION_MODEL
 # The model that translates the page into Indian languages (defaults to the normal chat model).
 GROQ_TRANSLATE_MODEL = os.getenv("GROQ_TRANSLATE_MODEL", "").strip() or GROQ_MODEL
+# Optional Gemini key is configured privately in the hosting provider's environment settings.
+# On Render, add GEMINI_API_KEY in the Environment section. Never put the key in frontend code.
+GEMINI_API_KEY_ENV = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL_ENV = os.getenv("GEMINI_MODEL", "").strip()
 GROQ_TEMPERATURE = env_float("GROQ_TEMPERATURE", 0.5)
 GROQ_MAX_TOKENS = env_int("GROQ_MAX_TOKENS", 2048)
 # Ask Groq to return valid JSON only. If Groq rejects this, the server retries without it.
@@ -276,7 +280,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 CHAT_AUTH_MODE = os.getenv("CHAT_AUTH_MODE", "x-api-key").strip().lower()
 PORT = env_int("PORT", 5001)
 # 127.0.0.1 = only this Mac.  0.0.0.0 = other devices on the same network too.
-HOST = os.getenv("HOST", "127.0.0.1").strip() or "127.0.0.1"
+HOST = os.getenv("HOST", "0.0.0.0").strip() or "0.0.0.0"
 # Optional shared password that people on the network must enter to chat.
 ACCESS_CODE = os.getenv("ACCESS_CODE", "").strip()
 # Every situation is judged on its own by default. Set SEND_HISTORY=true to let the AI see earlier messages.
@@ -1276,22 +1280,26 @@ def save_translations(lang):
         app.logger.warning("Could not save translations for %s (read-only disk?). They stay in memory.", lang)
 
 
-def translate_prompt(lang):
+def translate_style(lang):
+    """How the text should sound in this language (used by the page translator and the chat polisher)."""
     name, native, script, _rtl = LANGUAGES[lang]
     if lang == "hinglish":
-        style = (
+        return (
             "Translate into Hinglish: Hindi spoken the way people text on WhatsApp, spelled in English (Roman) "
             "letters, for example 'Paise bhejne se pehle ruk jao.' Do NOT use Devanagari. For a hard Hindi "
             "word, write it with the simple English word after a slash, for example 'nirnay/decision'. "
         )
-    else:
-        style = (
-            "Translate into %s (%s), written in the %s script. Use friendly, everyday spoken %s that a school "
-            "student and their parents understand, NOT pure, formal or bookish %s. When a word is hard, "
-            "formal or technical, write the %s word, a slash, then the simple English word, for example "
-            "\u0928\u093f\u0930\u094d\u0923\u092f/Decision. Do this only for hard words, not for every word. "
-            % (name, native, script, name, name, name)
-        )
+    return (
+        "Translate into %s (%s), written in the %s script. Use friendly, everyday spoken %s that a school "
+        "student and their parents understand, NOT pure, formal or bookish %s. When a word is hard, "
+        "formal or technical, write the %s word, a slash, then the simple English word, for example "
+        "\u0928\u093f\u0930\u094d\u0923\u092f/Decision. Do this only for hard words, not for every word. "
+        % (name, native, script, name, name, name)
+    )
+
+
+def translate_prompt(lang):
+    style = translate_style(lang)
     return (
         "You translate the text of a UPI scam-safety website for students and families in India. " + style +
         "Keep these exactly as they are, in English letters: UPI, OTP, PIN, CVV, QR, KYC, SMS, WhatsApp, "
@@ -1303,21 +1311,34 @@ def translate_prompt(lang):
 
 
 def translate_batch(lang, batch):
-    """Ask the AI to translate {key: english}. Returns {key: translation} for the keys it handled well."""
-    messages = [
-        {"role": "system", "content": translate_prompt(lang)},
-        {"role": "user", "content": json.dumps(batch, ensure_ascii=False)},
-    ]
-    use_json = USING_GROQ and GROQ_JSON_MODE
-    model = GROQ_TRANSLATE_MODEL if USING_GROQ else None
-    upstream = call_ai(messages, use_json, model)
-    if use_json and upstream.status_code == 400:
-        upstream = call_ai(messages, False, model)
-    if not upstream.ok:
-        raise RuntimeError("upstream %s" % upstream.status_code)
-    answer, problem = extract_answer(upstream)
-    if problem:
-        raise RuntimeError(problem)
+    """Ask the AI to translate {key: english}. Returns {key: translation} for the keys it handled well.
+    Gemini is used when a Gemini key is set (better for Indian languages); Groq is the back-up."""
+    system = translate_prompt(lang)
+    user = json.dumps(batch, ensure_ascii=False)
+    answer = None
+    if gemini_ready():
+        try:
+            answer = gemini_text(system, user)
+        except GeminiError as problem:
+            app.logger.warning("Gemini translation to %s failed (%s: %s).%s", lang, problem.status, problem,
+                               " Trying Groq." if key_is_configured() else "")
+            if not key_is_configured():
+                raise RuntimeError("gemini: %s" % problem)
+    if answer is None:
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        use_json = USING_GROQ and GROQ_JSON_MODE
+        model = GROQ_TRANSLATE_MODEL if USING_GROQ else None
+        upstream = call_ai(messages, use_json, model)
+        if use_json and upstream.status_code == 400:
+            upstream = call_ai(messages, False, model)
+        if not upstream.ok:
+            raise RuntimeError("upstream %s" % upstream.status_code)
+        answer, problem = extract_answer(upstream)
+        if problem:
+            raise RuntimeError(problem)
     data = parse_ai_json(answer)
     if not isinstance(data, dict):
         raise RuntimeError("bad translation format")
@@ -1332,6 +1353,184 @@ def translate_batch(lang, batch):
             continue
         out[key] = value
     return out
+
+
+# ---------------------------------------------------------------------------
+# Gemini (optional): better translations for the page, the scenario cards and the chat answers
+# ---------------------------------------------------------------------------
+# The key comes only from the server environment (GEMINI_API_KEY). It is never sent to the browser.
+# We use Google's standard text endpoint (generateContent). The same key from Google AI Studio also
+# works with the Gemini Live API, but a live audio connection is not needed to translate text.
+
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent"
+# Tried in this order when no model is chosen. Google renames models now and then: check
+# https://ai.google.dev/gemini-api/docs/models and set GEMINI_MODEL in the host environment if needed.
+GEMINI_MODELS_DEFAULT = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]
+GEMINI_READ_TIMEOUT = 40
+_gemini_good_model = {}       # key fingerprint -> the model that worked last time
+
+
+class GeminiError(Exception):
+    """A problem talking to Gemini. kind: auth, quota, model, network or bad."""
+    def __init__(self, message, status=0, kind="bad"):
+        Exception.__init__(self, message)
+        self.status = status
+        self.kind = kind
+
+
+def gemini_settings():
+    """Return the Gemini key and preferred model from server environment variables only."""
+    return GEMINI_API_KEY_ENV, GEMINI_MODEL_ENV, "env" if GEMINI_API_KEY_ENV else ""
+
+
+def gemini_ready():
+    return bool(GEMINI_API_KEY_ENV)
+
+
+def _gemini_error_text(response):
+    try:
+        return str((response.json().get("error") or {}).get("message") or "")[:300]
+    except ValueError:
+        return (response.text or "")[:300]
+
+
+def _gemini_call(key, model, system, user):
+    body = {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": [{"text": user}]}],
+        "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json", "maxOutputTokens": 8192},
+    }
+    try:
+        response = requests.post(GEMINI_URL % model, headers={"Content-Type": "application/json", "x-goog-api-key": key},
+                                 json=body, timeout=(CONNECT_TIMEOUT_SECONDS, GEMINI_READ_TIMEOUT))
+    except requests.exceptions.RequestException as problem:
+        raise GeminiError("Could not reach Gemini (%s)." % problem.__class__.__name__, 0, "network")
+    if not response.ok:
+        detail = _gemini_error_text(response)
+        status = response.status_code
+        if status in (401, 403) or (status == 400 and re.search(r"api key|api_key", detail, re.I)):
+            raise GeminiError(detail or "Gemini rejected the key.", status, "auth")
+        if status == 429:
+            raise GeminiError(detail or "Gemini limit reached.", status, "quota")
+        if status in (400, 404):
+            raise GeminiError(detail or "Model not available.", status, "model")
+        raise GeminiError(detail or "Gemini error.", status, "bad")
+    try:
+        data = response.json()
+        parts = data["candidates"][0]["content"]["parts"]
+        text = "".join(part.get("text", "") for part in parts if isinstance(part, dict) and not part.get("thought"))
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        raise GeminiError("Gemini sent an answer this app could not read.", 200, "bad")
+    if not text.strip():
+        raise GeminiError("Gemini sent an empty answer.", 200, "bad")
+    return text
+
+
+def gemini_text(system, user, key=None, model=None):
+    """Ask Gemini for a JSON answer. Tries the chosen model first, then the default list. Raises GeminiError."""
+    if key is None:
+        key, model, _source = gemini_settings()
+    if not key:
+        raise GeminiError("No Gemini key.", 0, "auth")
+    fingerprint = key[-6:]
+    order = []
+    for name in [_gemini_good_model.get(fingerprint), model] + GEMINI_MODELS_DEFAULT:
+        if name and name not in order:
+            order.append(name)
+    # a model the admin typed is tried first
+    if model and model in order:
+        order.remove(model)
+        order.insert(0, model)
+    last = None
+    for name in order:
+        try:
+            text = _gemini_call(key, name, system, user)
+            _gemini_good_model[fingerprint] = name
+            return text
+        except GeminiError as problem:
+            last = problem
+            if problem.kind in ("auth", "network"):
+                break                      # another model will not fix a bad key or a lost connection
+            app.logger.info("Gemini model %s: %s %s", name, problem.status, problem.kind)
+    raise last or GeminiError("Gemini is not available.", 0, "bad")
+
+
+def gemini_friendly(problem):
+    if problem.kind == "auth":
+        return "Google did not accept this key. Make a new one at aistudio.google.com/apikey and paste it again."
+    if problem.kind == "quota":
+        return "The key is fine but its free limit is used up for now. Try again in a minute."
+    if problem.kind == "model":
+        return "That model name is not available for this key. Clear the model box, or check the current names at ai.google.dev/gemini-api/docs/models."
+    if problem.kind == "network":
+        return "This server could not reach Google. Check the internet connection and try again."
+    return "Gemini answered with an error: %s" % str(problem)[:160]
+
+
+def _polish_system(lang):
+    return (
+        "You are a careful translator and editor for a UPI scam-safety website for students and families in India. "
+        + translate_style(lang) +
+        "The input is a JSON draft of a safety answer. The draft may be in English or already in the target "
+        "language with mistakes: rewrite every text so it reads naturally and correctly in the target language. "
+        "Keep the meaning, the advice and the order exactly. Do not add or remove points. Keep every "
+        "leading emoji, and keep the same number of items in every list. Keep UPI, OTP, PIN, CVV, QR, KYC, SMS, "
+        "WhatsApp, AnyDesk, TeamViewer, APK, app, link, bank, numbers like 1930, web addresses and emojis as they "
+        "are. Do not use the characters ; or | inside a text. Reply with ONE JSON object with exactly the same keys "
+        "(title, reason, red_flags, steps, tips, follow_ups) and nothing else."
+    )
+
+
+def _tidy_polished(text):
+    return repair_text(text).replace(";", ",").replace("|", "/").strip()
+
+
+def gemini_polish_result(result, lang):
+    """Let Gemini fix the wording of a chat answer in the chosen language. Changes `result` in place.
+    If anything looks wrong, the AI's first version is kept. Returns True if the wording was replaced."""
+    if lang == "en" or lang not in LANGUAGES or not gemini_ready():
+        return False
+    list_keys = ("red_flags", "steps", "tips", "follow_ups")
+    draft = {"title": result.get("title", ""), "reason": result.get("reason", "")}
+    for name in list_keys:
+        draft[name] = list(result.get(name) or [])
+    try:
+        answer = gemini_text(_polish_system(lang), json.dumps(draft, ensure_ascii=False))
+    except GeminiError as problem:
+        app.logger.warning("Gemini polish to %s failed (%s %s). Keeping the first answer.", lang, problem.status, problem.kind)
+        return False
+    data = parse_ai_json(answer)
+    if not isinstance(data, dict):
+        return False
+    changed = False
+    for name in ("title", "reason"):
+        value = data.get(name)
+        if isinstance(value, str) and value.strip() and len(value) <= 420 and (draft[name] or name == "reason"):
+            value = _tidy_polished(value)
+            old_emoji, _rest = split_emoji_prefix(draft[name])
+            new_emoji, _rest2 = split_emoji_prefix(value)
+            if old_emoji and not new_emoji:
+                value = old_emoji + " " + value
+            result[name] = value
+            changed = True
+    for name in list_keys:
+        values = data.get(name)
+        old = draft[name]
+        if not old or not isinstance(values, list) or len(values) != len(old):
+            continue
+        if not all(isinstance(v, str) and v.strip() and len(v) <= 420 for v in values):
+            continue
+        fixed = []
+        for before, after in zip(old, values):
+            after = _tidy_polished(after)
+            old_emoji, _rest = split_emoji_prefix(before)
+            new_emoji, _rest2 = split_emoji_prefix(after)
+            if old_emoji and not new_emoji:
+                after = old_emoji + " " + after
+            fixed.append(after)
+        result[name] = fixed
+        changed = True
+    return changed
 
 
 # ---------------------------------------------------------------------------
@@ -1359,7 +1558,7 @@ def public_url():
 def api_config():
     """Public settings the page needs (currently just the poster link)."""
     return jsonify({"ok": True, "poster_url": public_url(), "images": USING_GROQ,
-                    "max_images": MAX_IMAGES})
+                    "max_images": MAX_IMAGES, "admin": bool(ADMIN_KEY)})
 
 
 @app.route("/health")
@@ -1372,6 +1571,7 @@ def health():
         "api_key_configured": key_is_configured(),
         "access_code_required": bool(ACCESS_CODE),
         "stats_enabled": bool(ADMIN_KEY),
+        "gemini_configured": gemini_ready(),
     })
 
 
@@ -1491,6 +1691,11 @@ def ask():
 
     # 7. Build the final card: verdict badge + reason + red flags + steps, all with emojis
     result = build_result(answer, question)
+    if lang != "en" and gemini_ready():
+        try:
+            gemini_polish_result(result, lang)      # better wording in the chosen language (kept as is if Gemini fails)
+        except Exception:                            # never let the polish step break an answer
+            app.logger.exception("Gemini polish step failed; using the first answer.")
     if DEBUG_RESPONSES:
         app.logger.info("DEBUG final verdict=%s flags=%d steps=%d",
                         result["verdict"], len(result["red_flags"]), len(result["steps"]))
@@ -1536,7 +1741,7 @@ def api_translate():
             missing[key] = english
 
     if missing:
-        if not key_is_configured():
+        if not (key_is_configured() or gemini_ready()):
             return jsonify({"ok": True, "lang": lang, "strings": result, "missing": sorted(missing)})
         try:
             done = translate_batch(lang, missing)
@@ -1553,6 +1758,17 @@ def api_translate():
             result.update(done)
         missing = {k: v for k, v in missing.items() if k not in done}
     return jsonify({"ok": True, "lang": lang, "strings": result, "missing": sorted(missing)})
+
+
+def clear_generated_translations():
+    """Forget translations the app made earlier (not the ones shipped in translations/), so Gemini redoes them."""
+    with _i18n_lock:
+        _i18n_memory.clear()
+        try:
+            for path in I18N_DIR.glob("*.json"):
+                path.unlink()
+        except OSError:
+            pass
 
 
 @app.route("/api/event", methods=["POST"])
@@ -1639,6 +1855,7 @@ if __name__ == "__main__":
         print("\nAI provider: Supabase")
     print("Answer format: verdict badge + reason + red flags + steps (emojis) + separate source line")
     print("Safety guard: ON (PIN / OTP / card / phone numbers are refused)")
+    print("Gemini translations: %s" % ("ON (GEMINI_API_KEY is set)" if gemini_ready() else "OFF - set GEMINI_API_KEY in the server environment"))
     print("Team results page: %s" % ("ON (ADMIN_KEY is set)" if ADMIN_KEY else "OFF - set ADMIN_KEY in a.env to turn it on"))
     print("On this Mac, open:  http://127.0.0.1:%d" % PORT)
     if HOST == "0.0.0.0":

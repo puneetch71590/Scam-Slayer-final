@@ -60,7 +60,7 @@ git push -u origin main
 **Never commit `a.env`.** If a key was ever pushed or shared, delete it at https://console.groq.com/keys and create a new one — removing the file later does not remove it from git history.
 
 ## The poster link (admin only)
-The website link on the poster is locked for visitors. It comes from the server: set `POSTER_URL=https://your-app.onrender.com` in `a.env` (or Render's Environment tab). If you leave it unset, the site's own address is used. To change it for one poster without editing settings, open the Poster page, click **Admin: change link** and enter your `ADMIN_KEY`.
+The website link on the poster is read from the server setting `POSTER_URL`. Set `POSTER_URL=https://your-app.onrender.com` in `a.env` (or Render's Environment tab). If you leave it unset, the site's own address is used. The Poster page only displays the configured link in the generated QR code; it no longer has a URL editing field.
 
 ## Team results (10-day test)
 Set `ADMIN_KEY`, then call `/api/stats` (summary) or `/api/export.csv` (every quiz result for Excel/Sheets) with the header `X-Admin-Key: <your key>`. The web app has a Team results page that asks for the same key.
@@ -85,3 +85,18 @@ Netlify can only host the web page. The Python backend (`app.py`: AI chat, quiz 
 4. Optional: in Render's Environment tab set `POSTER_URL` to your Netlify address so the poster QR code points to it.
 
 Notes: the free Render service sleeps when idle, so the first chat after a break can be slow. Without the backend the page still opens, the dictionaries and the dashboard work, but the AI chat does not.
+
+## Better translations with a Gemini key
+
+Gemini can improve translations of the page, scenario cards and non-English chat answers. To enable it, add `GEMINI_API_KEY` in the server environment:
+
+- **Render:** open your service → **Environment** → **Add Environment Variable**. Set the key to `GEMINI_API_KEY` and paste your Google AI Studio key as its value. The `render.yaml` Blueprint also declares this variable as a secret (`sync: false`).
+- **Local development:** add `GEMINI_API_KEY=your_key` to your private `a.env` file.
+
+Get a key at https://aistudio.google.com/apikey. Never put the key in `index.html`, commit it to GitHub, or share it publicly. `GEMINI_MODEL` is optional; set it in the server environment only if you need a specific supported model. If Gemini is unavailable, the app falls back to the normal AI translation path.
+
+Check whether it is enabled at `/health`, which reports `"gemini_configured": true` without revealing the key.
+
+## Moving shield border and livelier binary digits (new)
+* The shield on the home page and the one in the middle of the chat page have a bright light that runs around the border (two lights, opposite each other). It speeds up while the AI is thinking.
+* The binary digits now feel the cursor from further away (even from outside the logo) and take a few seconds to float back home. To tune it, open `index.html` and search for `pushRadius` (reach), `SPRING` and `DAMP` (return speed), `HOLD_MIN` (delay before returning) and `borderRun`.

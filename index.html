@@ -3843,7 +3843,7 @@
       });
       const lost = el("button", "qbtn lost-btn", "🚨 I already lost money or shared details");
       lost.type = "button";
-      lost.addEventListener("click", function () { sendQuestion("I already lost money or shared my details with a scammer."); });
+      lost.addEventListener("click", function () { sendQuestion("I already lost money or shared my details with a scammer.", { ui: true }); });
       actions.append(more, lost);
       box.appendChild(actions);
 
@@ -3894,6 +3894,7 @@
       removeWelcome();
       removeFollowUps();
       const row = el("div", "message ai");
+      if (result.reply_lang) row.dataset.ml = result.reply_lang;
       row.appendChild(el("div", "avatar", "01"));
       const bubble = el("div", "bubble coach-card");
       const style = VERDICT_STYLE[result.verdict] || VERDICT_STYLE["NOT SURE"];
@@ -3949,7 +3950,9 @@
 
       let sourceText = "Source: " + result.source;
       if (result.origin === "fallback") sourceText = "The AI could not be reached, so this is general advice from the built-in scam library. " + sourceText;
-      bubble.appendChild(el("div", "src late", sourceText));
+      const srcEl = el("div", "src late", sourceText);
+      if (result.origin === "ai") srcEl.dataset.notr = "1";   // written by the AI: never sent to the translator
+      bubble.appendChild(srcEl);
       bubble.appendChild(el("div", "pin-note late", "🔒 Never type your real PIN or OTP here."));
 
       row.appendChild(bubble);
@@ -4014,6 +4017,7 @@
       const row = el("div", "follow");
       if (result && result.follow_ups) result.follow_ups.forEach(function (q) {
         const b = el("button", "qbtn", q); b.type = "button";
+        if (result.origin === "ai") b.dataset.notr = "1";       // already in the right language
         b.addEventListener("click", function () { sendQuestion(q); });
         row.appendChild(b);
       });
@@ -4022,7 +4026,7 @@
       again.addEventListener("click", function () { removeFollowUps(); inputEl.focus(); });
       const lost = el("button", "qbtn lost-btn", "🚨 I already lost money");
       lost.type = "button";
-      lost.addEventListener("click", function () { sendQuestion("I already lost money or shared my details with a scammer."); });
+      lost.addEventListener("click", function () { sendQuestion("I already lost money or shared my details with a scammer.", { ui: true }); });
       const poster = el("a", "qbtn", "🖼 Safety poster");
       poster.href = "#/poster";
       row.append(again, lost, poster);
@@ -4064,14 +4068,14 @@
     // ------------------------------------------------------------------
     // Talking to the Python backend (the AI is used only when the scam library has no confident match)
     // ------------------------------------------------------------------
-    async function askServer(question, alreadyAskedForCode, images) {
+    async function askServer(question, alreadyAskedForCode, images, ui) {
       const controller = new AbortController();
       const timer = setTimeout(function () { controller.abort(); }, REQUEST_TIMEOUT_MS);
       try {
         const response = await fetch("/ask", {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-Access-Code": getAccessCode() },
-          body: JSON.stringify({ question: question, lang: window.currentLang || "en", images: (images || []).map(function (a) { return a.url; }) }),
+          body: JSON.stringify({ question: question, lang: window.currentLang || "en", ui: !!ui, images: (images || []).map(function (a) { return a.url; }) }),
           signal: controller.signal
         });
         let data = null;
@@ -4084,7 +4088,7 @@
             if (entered && entered.trim()) {
               setAccessCode(entered.trim());
               clearTimeout(timer);
-              return await askServer(question, true, images);
+              return await askServer(question, true, images, ui);
             }
           }
           const denied = new Error(data.error);
@@ -4122,7 +4126,7 @@
       if (answerText && answerText.__json) {
         const a = answerText.__json;
         return { id: "ai", title: a.title || "", verdict: a.verdict, reason: a.reason, flags: a.red_flags || [], steps: a.steps || [], tips: a.tips || [],
-          follow_ups: a.follow_ups || [], source: a.source, origin: "ai" };
+          follow_ups: a.follow_ups || [], source: a.source, origin: "ai", reply_lang: a.reply_lang };
       }
       const parsed = parseAiAnswer(answerText);
       if (parsed) return parsed;
@@ -4162,18 +4166,25 @@
       setBusy(true);
       const loadingRow = addLoadingIndicator();
       try {
-        let result = null;
+        // buttons and scenario cards always use the language chosen on the home page;
+        // typed text follows what the person wrote (English -> English, Hinglish -> Hinglish ...)
+        const ui = !!(options && (options.scenario || options.ui));
+        let result = null, replyCode = window.currentLang || "en";
         if (!shots.length) {
-          result = options && options.scenario
-            ? scenarioResult({ sc: options.scenario, flags: [] }, "SCAM")
-            : localAnswer(question);
+          replyCode = window.localReplyCode ? window.localReplyCode(question, ui) : replyCode;
+          if (replyCode !== null) {
+            result = options && options.scenario
+              ? scenarioResult({ sc: options.scenario, flags: [] }, "SCAM")
+              : localAnswer(question);
+          }
         }
         if (result) {
-          result = window.localizeResult ? await window.localizeResult(result) : result;
+          result = window.localizeResult ? await window.localizeResult(result, replyCode) : result;
+          result = Object.assign({}, result, { reply_lang: replyCode });
           await sleep(550);
         } else {
           try {
-            result = resultFromAi(await askServer(question, false, shots));
+            result = resultFromAi(await askServer(question, false, shots, ui));
           } catch (error) {
             if (error.code === "sensitive") {
               loadingRow.remove();
@@ -4184,7 +4195,9 @@
             }
             if (shots.length) throw error;               // a picture needs the AI
             result = fallbackAnswer(question);          // AI offline or too busy: use the built-in library
-            if (window.localizeResult) result = await window.localizeResult(result);
+            const fc = (window.localReplyCode ? window.localReplyCode(question, ui) : null) || window.currentLang || "en";
+            if (window.localizeResult) result = await window.localizeResult(result, fc);
+            result = Object.assign({}, result, { reply_lang: fc });
           }
         }
         loadingRow.remove();
@@ -4225,7 +4238,7 @@
       [
         { label: "✍️ Describe a situation", run: function () { inputEl.focus(); } },
         { label: "📋 All 15 situations", run: openSheet },
-        { label: "🚨 I already lost money", run: function () { sendQuestion("I already lost money or shared my details with a scammer."); } }
+        { label: "🚨 I already lost money", run: function () { sendQuestion("I already lost money or shared my details with a scammer.", { ui: true }); } }
       ].forEach(function (action) {
         const button = el("button", null, action.label);
         button.type = "button";
@@ -4896,6 +4909,11 @@ function loadScriptFont(script) {
 }
 
 
+  // Reserve an offline dictionary object for every language shown in the picker.
+  // Each translated phrase is shipped as data in OFFLINE_DICT below.
+  window.OFFLINE_DICT = window.OFFLINE_DICT || {};
+  LANGS.forEach(function (l) { if (l.c !== "en") window.OFFLINE_DICT[l.c] = window.OFFLINE_DICT[l.c] || {}; });
+
   window.I18N = { LANGS: LANGS, LANG_BY: LANG_BY, SCRIPT_FAMILY: SCRIPT_FAMILY, loadScriptFont: loadScriptFont, fnv: fnv };
 
   // ---- translation store: hash of the English text -> translated text ----
@@ -4908,47 +4926,47 @@ function loadScriptFont(script) {
   }
   function lookup(en, code) { code = code || lang; if (code === "en") return en; const m = cache(code); return m["c" + fnv(en)] || en; }
   window.i18nTx = lookup;
-  const TRN = {};
-  async function deviceTr(code, need, m) {
-    if (!self.Translator || code === "hinglish") return;
-    try {
-      if ((await Translator.availability({ sourceLanguage: "en", targetLanguage: code })) === "unavailable") return;
-      const t = TRN[code] || (TRN[code] = await Translator.create({ sourceLanguage: "en", targetLanguage: code }));
-      for (const it of need) { try { const r = await t.translate(it.en); if (r) m[it.key] = r; } catch (e) { /* skip */ } }
-    } catch (e) { /* not supported here */ }
-  }
+  // Fully local page dictionary: no browser/device translator and no translation API.
+  // Only phrases present in OFFLINE_DICT are translated; unknown phrases stay in English.
   async function fetchTr(code, texts) {
-    if (code === "en") return 0; const m = cache(code), seen = {}, need = [];
-    texts.forEach(function (en) { const k = "c" + fnv(en); if (!m[k] && !seen[k] && /[A-Za-z]{2}/.test(en)) { seen[k] = 1; need.push({ key: k, en: en }); } });
-    const D = (window.OFFLINE_DICT || {})[code] || {};
-    for (let i = need.length - 1; i >= 0; i--) { if (D[need[i].en]) { m[need[i].key] = D[need[i].en]; need.splice(i, 1); } }
-    await deviceTr(code, need, m);
-    for (let i = need.length - 1; i >= 0; i--) if (m[need[i].key]) need.splice(i, 1);
-    if (!need.length || !navigator.onLine) { try { save("ss.tr2." + code, JSON.stringify(m)); } catch (e) { /* full */ } return need.length; }
-    const batches = []; for (let i = 0; i < need.length; i += 40) batches.push(need.slice(i, i + 40));
-    let missing = 0, next = 0;
-    async function worker() {
-      while (next < batches.length) {
-        const b = batches[next++], strings = {}; b.forEach(function (it) { strings[it.key] = it.en; });
-        try {
-          const r = await fetch("/api/translate", { signal: (window.AbortSignal && AbortSignal.timeout) ? AbortSignal.timeout(20000) : undefined, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lang: code, strings: strings }) });
-          const d = await r.json().catch(function () { return null; });
-          if (r.ok && d && d.ok) { Object.keys(d.strings || {}).forEach(function (k) { m[k] = d.strings[k]; }); missing += (d.missing || []).length; } else missing += b.length;
-        } catch (e) { missing += b.length; }
-      }
-    }
-    await Promise.all([worker(), worker(), worker()]);
-    try { save("ss.tr2." + code, JSON.stringify(m)); } catch (e) { /* too big */ }
-    return missing;
+    if (code === "en") return 0;
+    const m = cache(code), D = (window.OFFLINE_DICT || {})[code] || {};
+    const seen = {};
+    texts.forEach(function (en) {
+      const core = String(en || "").trim(), key = "c" + fnv(core);
+      if (!core || seen[key] || m[key]) return;
+      seen[key] = 1;
+      if (Object.prototype.hasOwnProperty.call(D, core)) m[key] = D[core];
+    });
+    try { save("ss.tr2." + code, JSON.stringify(m)); } catch (e) { /* storage may be full */ }
+    return 0;
   }
   window.i18nFetch = fetchTr;
-  window.localizeResult = async function (r) {
-    if (lang === "en" || !r || r.origin === "ai") return r;
+  window.localizeResult = async function (r, code) {
+    const to = code || lang;
+    if (to === "en" || !r || r.origin === "ai") return r;
     const list = [r.title, r.reason].concat(r.flags || [], r.steps || [], r.tips || []).filter(Boolean);
-    await fetchTr(lang, list);
-    const o = Object.assign({}, r), f = function (x) { return lookup(x); };
+    await fetchTr(to, list);
+    const o = Object.assign({}, r), f = function (x) { return lookup(x, to); };
     o.title = r.title ? f(r.title) : r.title; o.reason = f(r.reason); o.flags = (r.flags || []).map(f); o.steps = (r.steps || []).map(f); o.tips = (r.tips || []).map(f);
     return o;
+  };
+
+  // ---- which language should a BUILT-IN answer use? (same rule as the server's plan_reply) ----
+  // Returns "en" (English only), a language code, or null = the built-in answer cannot be written in that
+  // style (for example Hindi in English letters), so the question goes to the AI instead.
+  const ENG = new Set("the is are was were what how why when where who which this that these those i my you your we they it he she a and but not does did can could should would will have has had of on at for from with about if someone asked called sent received there their been being".split(" "));
+  const ROM = new Set("hai hain hoon tha thi kya kyu kyun kaise kaisa kab kahan kaun kitna kitne kuch mera meri mere mujhe mujhko hum humne aap aapko tum tumhe nahi nahin nhi bhi toh mein liye kiya kiye gaya gayi gaye hua hui hue aaya aayi diya liya bheja bhejo bata batao bataiye sakta sakti chahiye raha rahi rahe abhi lekin aur agar paisa paise dhokha thagi thag ka ki ke ko se kar karo karna karu kisi koi yeh ye woh wala wali jaldi bola kaha unhone enna enakku naan illa irukku vandhuchu nenu naaku ledu undi ami amar korbo mala majha ahe mane chhe tusi mainu njan enikku nanage".split(" "));
+  const SCRIPT_RE = { deva: /[\u0900-\u097F]/, beng: /[\u0980-\u09FF]/, guru: /[\u0A00-\u0A7F]/, gujr: /[\u0A80-\u0AFF]/, orya: /[\u0B00-\u0B7F]/, taml: /[\u0B80-\u0BFF]/, telu: /[\u0C00-\u0C7F]/, knda: /[\u0C80-\u0CFF]/, mlym: /[\u0D00-\u0D7F]/, arab: /[\u0600-\u06FF\u0750-\u077F]/, olck: /[\u1C50-\u1C7F]/, mtei: /[\uABC0-\uABFF]/ };
+  window.localReplyCode = function (q, ui) {
+    if (ui || !q) return lang;
+    const native = (q.match(/[\u0600-\u06FF\u0750-\u077F\u0900-\u0DFF\u1C50-\u1C7F\uABC0-\uABFF]/g) || []).length, latin = (q.match(/[A-Za-z]/g) || []).length;
+    if (native && native >= latin) { const re = SCRIPT_RE[(LANG_BY[lang] || {}).s]; return re && re.test(q) ? lang : null; }
+    const words = q.toLowerCase().match(/[a-z']+/g) || []; let eng = 0, rom = 0;
+    words.forEach(function (w) { if (ENG.has(w)) eng++; if (ROM.has(w)) rom++; });
+    if ((rom >= 2 && rom >= eng) || (rom === 1 && eng === 0 && words.length <= 6)) return null;
+    if (eng >= 1) return "en";
+    return lang;
   };
 
   // ---- automatic translation of every text on the page ----
@@ -4991,7 +5009,7 @@ function loadScriptFont(script) {
         else if (a.nodeType === 1 && !a.closest(".lang-btn,#lang-grid")) { textNodes(a).forEach(function (n) { pending.push(n); }); attrPass(a).forEach(function (e) { pendingEls.push(e); }); }
       });
     });
-    clearTimeout(timer); timer = setTimeout(function () { const n = pending, e = pendingEls; pending = []; pendingEls = []; process(n, e); }, 140);
+    clearTimeout(timer); timer = setTimeout(function () { const n = Array.from(new Set(pending)), e = Array.from(new Set(pendingEls)); pending = []; pendingEls = []; if (n.length || e.length) process(n, e); }, 500);
   });
   mo.observe(document.body, { childList: true, subtree: true, characterData: true });
 
@@ -5198,30 +5216,8 @@ function loadScriptFont(script) {
 
 (function(){var A={"bn": {"Scams": "প্রতারণা", "Rules": "নিয়ম", "Quiz": "কুইজ", "Poster": "পোস্টার", "Dashboard": "ড্যাশবোর্ড", "Check a scam": "প্রতারণা যাচাই", "Check a situation →": "পরিস্থিতি যাচাই →", "Take the safety quiz": "নিরাপত্তা কুইজ দিন", "← Home": "← হোম", "Open chatbot": "চ্যাটবট খুলুন", "New chat": "নতুন চ্যাট", "Send": "পাঠান", "Safety quiz": "নিরাপত্তা কুইজ", "Safety poster": "নিরাপত্তা পোস্টার"}, "ta": {"Scams": "மோசடிகள்", "Rules": "விதிகள்", "Quiz": "வினாடி வினா", "Poster": "போஸ்டர்", "Dashboard": "டாஷ்போர்டு", "Check a scam": "மோசடி சரிபார்", "Check a situation →": "நிலையை சரிபார் →", "Take the safety quiz": "பாதுகாப்பு வினாடி வினா", "← Home": "← முகப்பு", "Open chatbot": "சாட்பாட் திற", "New chat": "புதிய சாட்", "Send": "அனுப்பு", "Safety quiz": "பாதுகாப்பு வினாடி வினா", "Safety poster": "பாதுகாப்பு போஸ்டர்"}, "te": {"Scams": "మోసాలు", "Rules": "నియమాలు", "Quiz": "క్విజ్", "Poster": "పోస్టర్", "Dashboard": "డాష్‌బోర్డ్", "Check a scam": "మోసం తనిఖీ", "Check a situation →": "పరిస్థితి తనిఖీ →", "Take the safety quiz": "భద్రతా క్విజ్ రాయండి", "← Home": "← హోమ్", "Open chatbot": "చాట్‌బాట్ తెరవండి", "New chat": "కొత్త చాట్", "Send": "పంపండి", "Safety quiz": "భద్రతా క్విజ్", "Safety poster": "భద్రతా పోస్టర్"}, "kn": {"Scams": "ವಂಚನೆಗಳು", "Rules": "ನಿಯಮಗಳು", "Quiz": "ಕ್ವಿಜ್", "Poster": "ಪೋಸ್ಟರ್", "Dashboard": "ಡ್ಯಾಶ್‌ಬೋರ್ಡ್", "Check a scam": "ವಂಚನೆ ಪರಿಶೀಲಿಸಿ", "Check a situation →": "ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸಿ →", "Take the safety quiz": "ಸುರಕ್ಷತಾ ಕ್ವಿಜ್ ತೆಗೆದುಕೊಳ್ಳಿ", "← Home": "← ಮುಖಪುಟ", "Open chatbot": "ಚಾಟ್‌ಬಾಟ್ ತೆರೆಯಿರಿ", "New chat": "ಹೊಸ ಚಾಟ್", "Send": "ಕಳುಹಿಸಿ", "Safety quiz": "ಸುರಕ್ಷತಾ ಕ್ವಿಜ್", "Safety poster": "ಸುರಕ್ಷತಾ ಪೋಸ್ಟರ್"}, "ml": {"Scams": "തട്ടിപ്പുകൾ", "Rules": "നിയമങ്ങൾ", "Quiz": "ക്വിസ്", "Poster": "പോസ്റ്റർ", "Dashboard": "ഡാഷ്ബോർഡ്", "Check a scam": "തട്ടിപ്പ് പരിശോധിക്കുക", "Check a situation →": "സാഹചര്യം പരിശോധിക്കുക →", "Take the safety quiz": "സുരക്ഷാ ക്വിസ് എടുക്കുക", "← Home": "← ഹോം", "Open chatbot": "ചാറ്റ്ബോട്ട് തുറക്കുക", "New chat": "പുതിയ ചാറ്റ്", "Send": "അയയ്ക്കുക", "Safety quiz": "സുരക്ഷാ ക്വിസ്", "Safety poster": "സുരക്ഷാ പോസ്റ്റർ"}, "pa": {"Scams": "ਧੋਖਾਧੜੀਆਂ", "Rules": "ਨਿਯਮ", "Quiz": "ਕੁਇਜ਼", "Poster": "ਪੋਸਟਰ", "Dashboard": "ਡੈਸ਼ਬੋਰਡ", "Check a scam": "ਧੋਖਾ ਜਾਂਚੋ", "Check a situation →": "ਸਥਿਤੀ ਜਾਂਚੋ →", "Take the safety quiz": "ਸੁਰੱਖਿਆ ਕੁਇਜ਼ ਦਿਓ", "← Home": "← ਹੋਮ", "Open chatbot": "ਚੈਟਬੋਟ ਖੋਲ੍ਹੋ", "New chat": "ਨਵੀਂ ਚੈਟ", "Send": "ਭੇਜੋ", "Safety quiz": "ਸੁਰੱਖਿਆ ਕੁਇਜ਼", "Safety poster": "ਸੁਰੱਖਿਆ ਪੋਸਟਰ"}, "ur": {"Scams": "دھوکے", "Rules": "اصول", "Quiz": "کوئز", "Poster": "پوسٹر", "Dashboard": "ڈیش بورڈ", "Check a scam": "دھوکہ چیک کریں", "Check a situation →": "صورتحال چیک کریں →", "Take the safety quiz": "حفاظتی کوئز لیں", "← Home": "← ہوم", "Open chatbot": "چیٹ بوٹ کھولیں", "New chat": "نئی چیٹ", "Send": "بھیجیں", "Safety quiz": "حفاظتی کوئز", "Safety poster": "حفاظتی پوسٹر"}},B={"kn": {"STOP. THINK. DON’T PAY.": "ನಿಲ್ಲಿ. ಯೋಚಿಸಿ. ಪಾವತಿ ಮಾಡಬೇಡಿ.", "Five rules to stay safe on UPI": "UPI ಯಲ್ಲಿ ಸುರಕ್ಷಿತವಾಗಿರಲು 5 ನಿಯಮಗಳು", "Your UPI PIN is only for SENDING money. Never to receive.": "UPI PIN ಹಣ ಕಳುಹಿಸಲು ಮಾತ್ರ, ಪಡೆಯಲು ಎಂದಿಗೂ ಅಲ್ಲ.", "Never share your OTP, PIN or CVV with anyone, not even the “bank”.": "OTP, PIN ಅಥವಾ CVV ಅನ್ನು ಯಾರಿಗೂ ಹೇಳಬೇಡಿ, “ಬ್ಯಾಂಕ್” ಗೂ ಸಹ.", "Scanning a QR code or approving a “collect request” sends money OUT.": "QR ಸ್ಕ್ಯಾನ್ ಮಾಡುವುದು ಅಥವಾ “ಕಲೆಕ್ಟ್ ರಿಕ್ವೆಸ್ಟ್” ಒಪ್ಪುವುದು ನಿಮ್ಮ ಹಣವನ್ನು ಹೊರಗೆ ಕಳುಹಿಸುತ್ತದೆ.", "Don’t install screen-sharing apps (AnyDesk, TeamViewer) or open unknown links.": "ಸ್ಕ್ರೀನ್ ಶೇರಿಂಗ್ ಆ್ಯಪ್ (AnyDesk, TeamViewer) ಇನ್‌ಸ್ಟಾಲ್ ಮಾಡಬೇಡಿ, ಅಪರಿಚಿತ ಲಿಂಕ್ ತೆರೆಯಬೇಡಿ.", "Cheated? Call 1930 at once and report at cybercrime.gov.in.": "ಮೋಸ ಹೋದಿರಾ? ತಕ್ಷಣ 1930 ಗೆ ಕರೆ ಮಾಡಿ ಮತ್ತು cybercrime.gov.in ನಲ್ಲಿ ದೂರು ನೀಡಿ."}, "ml": {"STOP. THINK. DON’T PAY.": "നിൽക്കൂ. ചിന്തിക്കൂ. പണം നൽകരുത്.", "Five rules to stay safe on UPI": "UPI-യിൽ സുരക്ഷിതരായിരിക്കാൻ 5 നിയമങ്ങൾ", "Your UPI PIN is only for SENDING money. Never to receive.": "UPI PIN പണം അയയ്ക്കാൻ മാത്രം, സ്വീകരിക്കാൻ ഒരിക്കലുമല്ല.", "Never share your OTP, PIN or CVV with anyone, not even the “bank”.": "OTP, PIN, CVV ആരോടും പറയരുത്, “ബാങ്കിനോടു” പോലും.", "Scanning a QR code or approving a “collect request” sends money OUT.": "QR സ്കാൻ ചെയ്യുന്നതും “കളക്ട് റിക്വസ്റ്റ്” അംഗീകരിക്കുന്നതും നിങ്ങളുടെ പണം പുറത്തേക്ക് അയയ്ക്കും.", "Don’t install screen-sharing apps (AnyDesk, TeamViewer) or open unknown links.": "സ്ക്രീൻ ഷെയറിങ് ആപ്പുകൾ (AnyDesk, TeamViewer) ഇൻസ്റ്റാൾ ചെയ്യരുത്, അജ്ഞാത ലിങ്കുകൾ തുറക്കരുത്.", "Cheated? Call 1930 at once and report at cybercrime.gov.in.": "തട്ടിപ്പിനിരയായോ? ഉടൻ 1930 വിളിക്കൂ, cybercrime.gov.in-ൽ പരാതി നൽകൂ."}, "pa": {"STOP. THINK. DON’T PAY.": "ਰੁਕੋ। ਸੋਚੋ। ਭੁਗਤਾਨ ਨਾ ਕਰੋ।", "Five rules to stay safe on UPI": "UPI 'ਤੇ ਸੁਰੱਖਿਅਤ ਰਹਿਣ ਲਈ 5 ਨਿਯਮ", "Your UPI PIN is only for SENDING money. Never to receive.": "UPI PIN ਸਿਰਫ਼ ਪੈਸੇ ਭੇਜਣ ਲਈ ਹੈ, ਪੈਸੇ ਲੈਣ ਲਈ ਕਦੇ ਨਹੀਂ।", "Never share your OTP, PIN or CVV with anyone, not even the “bank”.": "OTP, PIN ਜਾਂ CVV ਕਿਸੇ ਨੂੰ ਨਾ ਦੱਸੋ, “ਬੈਂਕ” ਨੂੰ ਵੀ ਨਹੀਂ।", "Scanning a QR code or approving a “collect request” sends money OUT.": "QR ਸਕੈਨ ਕਰਨ ਜਾਂ “ਕਲੈਕਟ ਰਿਕੁਐਸਟ” ਮਨਜ਼ੂਰ ਕਰਨ ਨਾਲ ਤੁਹਾਡਾ ਪੈਸਾ ਬਾਹਰ ਜਾਂਦਾ ਹੈ।", "Don’t install screen-sharing apps (AnyDesk, TeamViewer) or open unknown links.": "ਸਕ੍ਰੀਨ-ਸ਼ੇਅਰਿੰਗ ਐਪ (AnyDesk, TeamViewer) ਇੰਸਟਾਲ ਨਾ ਕਰੋ ਅਤੇ ਅਣਜਾਣ ਲਿੰਕ ਨਾ ਖੋਲ੍ਹੋ।", "Cheated? Call 1930 at once and report at cybercrime.gov.in.": "ਠੱਗੀ ਹੋਈ? ਤੁਰੰਤ 1930 'ਤੇ ਕਾਲ ਕਰੋ ਅਤੇ cybercrime.gov.in 'ਤੇ ਸ਼ਿਕਾਇਤ ਕਰੋ।"}};Object.keys(A).forEach(function(c){window.OFFLINE_DICT[c]=Object.assign(window.OFFLINE_DICT[c]||{},A[c]);});Object.keys(B).forEach(function(c){window.POSTER_DICT[c]=B[c];});})();
 
-// ==== v3: re-translate chat messages (including AI answers) when the language changes ====
-(function () {
-  const box = document.getElementById("messages"); if (!box) return;
-  const tag = function (n) { if (n.nodeType === 1 && !n.dataset.ml) n.dataset.ml = window.currentLang || "en"; };
-  new MutationObserver(function (r) { r.forEach(function (x) { x.addedNodes.forEach(tag); }); }).observe(box, { childList: true });
-  const TT = {};
-  async function get(src, dst) {
-    const k = src + ">" + dst; if (TT[k] !== undefined) return TT[k];
-    try { if (!self.Translator || src === "hinglish" || dst === "hinglish" || (await Translator.availability({ sourceLanguage: src, targetLanguage: dst })) === "unavailable") return (TT[k] = null); TT[k] = await Translator.create({ sourceLanguage: src, targetLanguage: dst }); } catch (e) { TT[k] = null; }
-    return TT[k];
-  }
-  document.addEventListener("langchange", async function (e) {
-    const dst = e.detail;
-    for (const msg of Array.prototype.slice.call(box.children)) {
-      if (msg.classList.contains("user") || msg.querySelector(".bubble-user")) continue;
-      const src = msg.dataset.ml || "en"; if (!msg.dataset.ml) msg.dataset.ml = "en";
-      const w = document.createTreeWalker(msg, NodeFilter.SHOW_TEXT); const nodes = []; let n;
-      while ((n = w.nextNode())) if (/\p{L}{2}/u.test(n.data) && n.data.trim() !== "Scam Slayer") nodes.push(n);
-      if (dst === src) { nodes.forEach(function (x) { if (x.__o !== undefined) x.data = x.__o; }); continue; }
-      const tr = await get(src, dst); if (!tr) continue;
-      for (const x of nodes) { if (x.__o === undefined) x.__o = x.data; const c = x.__o.trim(); try { const r = await tr.translate(c); x.data = x.__o.replace(c, r); } catch (er) { /* keep */ } }
-    }
-  });
-})();
-  </script>
+// Chat answers are not machine-translated in the browser. The backend's Groq
+// prompt writes each answer in the language/script detected from the user's message.
+</script>
 </body>
 </html>

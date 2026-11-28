@@ -100,3 +100,18 @@ Check whether it is enabled at `/health`, which reports `"gemini_configured": tr
 ## Moving shield border and livelier binary digits (new)
 * The shield on the home page and the one in the middle of the chat page have a bright light that runs around the border (two lights, opposite each other). It speeds up while the AI is thinking.
 * The binary digits now feel the cursor from further away (even from outside the logo) and take a few seconds to float back home. To tune it, open `index.html` and search for `pushRadius` (reach), `SPRING` and `DAMP` (return speed), `HOLD_MIN` (delay before returning) and `borderRun`.
+
+
+## Translation behavior (offline dictionary)
+
+The language switch now uses only the bundled `OFFLINE_DICT` in `index.html`. It does
+not call `/api/translate`, Gemini, a browser/device `Translator`, or another translation
+service to translate page text. Phrases present in the bundled dictionary are translated
+locally; phrases not yet present remain in English. Therefore this build is an offline
+dictionary foundation, not yet a complete translation of every page string in every
+listed language. To complete coverage, each English UI phrase must be added to the
+dictionary for each language.
+
+Chat answers remain separate: `/ask` uses Groq, and the backend's language detection
+and prompt instruct Groq to answer in the language and writing style of the user's
+message, including supported Roman-script mixed-language input such as Hinglish.

@@ -16,21 +16,14 @@ services:
         value: openai/gpt-oss-20b
       - key: TRUST_PROXY
         value: "true"
-      # Optional: the link printed on the poster. Add it in Render's Environment tab: POSTER_URL
+      - key: GROQ_REASONING_EFFORT
+        value: low
       - key: ASK_PER_MINUTE
         value: "15"
       - key: ASK_PER_DAY
         value: "300"
-      # Secrets: Render asks you to type these in its dashboard. They are NOT stored in this file.
+      # Secrets: enter these in Render's Environment settings.
       - key: GROQ_API_KEY
         sync: false
       - key: ADMIN_KEY
         sync: false
-      # Optional: add your Google Gemini API key in Render's Environment settings.
-      # Get a key from https://aistudio.google.com/apikey. Keep it secret; never put it in index.html.
-      # Gemini is used only for website and scenario-card translations. Chat requests use Groq only.
-      - key: GEMINI_API_KEY
-        sync: false
-      # Optional: set a specific Gemini model. If omitted, the app tries its built-in model list.
-      # - key: GEMINI_MODEL
-      #   value: gemini-2.5-flash

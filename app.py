@@ -3,7 +3,8 @@ Scam Slayer - UPI Safety Coach (Flask backend).
 
 What this file does:
   1. Serves the web app (index.html) at http://127.0.0.1:<PORT>/
-  2. POST /ask      - forwards a described situation to the AI (Groq by default),
+  2. POST /ask      - forwards a described situation to the AI (Groq by default). ONE Groq request
+                      answers AND writes the answer in the right language (see plan_reply),
                       adding the secret API key on the server side. Requests that
                       contain a PIN, OTP, card/account or phone number are REFUSED
                       before they go anywhere.
@@ -208,35 +209,170 @@ LANGUAGES = {
 }
 
 
-def language_block(lang):
-    """The language rules added to the AI instructions for this request."""
-    if lang not in LANGUAGES or lang == "en":
+# ---------------------------------------------------------------------------
+# Which language should THIS answer be in?  Decided here in code (no extra AI request), so the AI
+# only gets ONE short language instruction. The rules:
+#   * the person writes plain English            -> answer in English only
+#   * the person writes Hindi/Tamil/... in ENGLISH LETTERS (Hinglish style) -> answer the same way
+#   * the person writes in a native script       -> answer in that language and script
+#   * unclear (hello, OTP, a button click)       -> the language chosen on the home page
+# ---------------------------------------------------------------------------
+SCRIPT_BLOCKS = [
+    (0x0900, 0x097F, "deva", "hi"), (0x0980, 0x09FF, "beng", "bn"), (0x0A00, 0x0A7F, "guru", "pa"),
+    (0x0A80, 0x0AFF, "gujr", "gu"), (0x0B00, 0x0B7F, "orya", "or"), (0x0B80, 0x0BFF, "taml", "ta"),
+    (0x0C00, 0x0C7F, "telu", "te"), (0x0C80, 0x0CFF, "knda", "kn"), (0x0D00, 0x0D7F, "mlym", "ml"),
+    (0x0600, 0x06FF, "arab", "ur"), (0x0750, 0x077F, "arab", "ur"), (0x1C50, 0x1C7F, "olck", "sat"),
+    (0xABC0, 0xABFF, "mtei", "mni"),
+]
+# languages that share a script: if the chosen language uses the script the person typed, keep the chosen one
+SCRIPT_SIBLINGS = {
+    "deva": ("hi", "mr", "mai", "ne", "sd", "kok", "doi", "brx", "sa", "bho", "raj", "hne", "mag", "awa"),
+    "beng": ("bn", "as"), "arab": ("ur", "ks"), "knda": ("kn", "tcy"),
+}
+# Roman Hindi is also how Urdu, Bhojpuri, Maithili ... are typed: if one of these is chosen, answer in it
+HINDI_BELT = ("ur", "ks", "sd", "mai", "bho", "raj", "hne", "mag", "awa", "kok", "doi", "brx", "sa", "ne")
+
+# common English words (words that Hinglish and friends also use, like "to", "me", "do", "help", are left out)
+ENGLISH_WORDS = frozenset(
+    "the is are was were what how why when where who which this that these those i my you your we they it "
+    "he she a and but not does did can could should would will have has had of on at for from with about "
+    "if someone asked called sent received there their been being".split())
+
+# strongly marked words people use when they type an Indian language in English letters
+ROMAN_MARKERS = {
+    "hi": "hai hain hoon tha thi kya kyu kyun kaise kaisa kab kahan kaun kitna kitne kuch mera meri mere mujhe "
+          "mujhko hum humne aap aapko tum tumhe nahi nahin nhi bhi toh mein liye kiya kiye gaya gayi gaye hua "
+          "hui hue aaya aayi diya liya bheja bhejo bata batao bataiye sakta sakti chahiye raha rahi rahe abhi "
+          "lekin aur agar paisa paise dhokha thagi thag ka ki ke ko se kar karo karna karu kisi koi yeh ye woh "
+          "wala wali jaldi bola kaha unhone",
+    "ta": "enna enakku ennaku naan neenga ungalukku illa illai irukku irukken panna pannunga pannitten vandhuchu "
+          "vanthuchu sollunga eppadi yen romba seri venam venum theriyala poiduchu aachu athu ithu panam kaasu",
+    "te": "nenu naaku naku meeru emiti enti ledu undi unnayi cheyali chesanu chesaanu cheppandi ela enduku "
+          "vachindi poyindi dabbu dabbulu kadu avunu ippudu",
+    "bn": "ami amar amake tumi apni kothay keno kemon hoyeche korbo korechi kore taka achhe ache nei jabo bolo "
+          "dilam pathiyechi pathalam lagbe",
+    "mr": "mala majha majhya tumhi kay kasa kase ahe aahe zale zala pahije karaycha kela sanga pathavle aala "
+          "gela hota ani kiti",
+    "gu": "mane mara maru tame shu che chhe nathi kem kevi rite thayu karyu aapo joiye mokalyu",
+    "pa": "mainu menu tusi tuhanu kithe kiven haan hega kitta dasso sanu saadi ohda",
+    "kn": "nanage nanna neevu enu yaake hegide ide aagide maadi maadabeku beku duddu bantu hogide",
+    "ml": "njan enikku ente ningal entha enthu ethra undu aayi cheythu cheyyam venam poyi vannu parayu evide engane",
+    "or": "mora apana kana kemiti achhi karibi dela pathailu",
+}
+ROMAN_WORD_LANGS = {}
+for _code, _words in ROMAN_MARKERS.items():
+    for _word in _words.split():
+        ROMAN_WORD_LANGS.setdefault(_word, []).append(_code)
+
+ROMAN_EXAMPLES = {
+    "hi": "Paise bhejne se pehle ruk jao.",
+    "ta": "Panam anuppurathukku munnadi nillunga.",
+    "te": "Dabbulu pampe mundu aagandi.",
+    "bn": "Taka pathanor aage thamo.",
+    "mr": "Paise pathavnyachya aadhi thamba.",
+    "gu": "Paisa moklta pehla ubha raho.",
+    "kn": "Duddu kaluhisuva modalu nillisi.",
+    "ml": "Panam ayakkunnathinu munpu nilkku.",
+    "pa": "Paise bhejan ton pehlan ruko.",
+}
+KEEP_ENGLISH = (
+    "Keep UPI, OTP, PIN, CVV, QR, KYC, SMS, WhatsApp, app, link, bank, 1930, cybercrime.gov.in and website "
+    "names in English letters. Keep the JSON keys, the verdict word and the source in English."
+)
+
+
+def script_of(ch):
+    code_point = ord(ch)
+    for low, high, key, code in SCRIPT_BLOCKS:
+        if low <= code_point <= high:
+            return key, code
+    return None
+
+
+def plan_reply(question, lang, from_ui=False):
+    """Decide how the answer should be written. Returns (mode, code):
+       ("en", "en")      English only
+       ("native", "ta")  Tamil in Tamil script
+       ("roman", "hi")   Hindi written in English letters (Hinglish); "ta" would be Tamil in English letters"""
+    chosen = lang if lang in LANGUAGES else "en"
+
+    def chosen_plan():
+        if chosen == "en":
+            return "en", "en"
+        if chosen == "hinglish":
+            return "roman", "hi"
+        return "native", chosen
+
+    if from_ui or not question:                   # a button, a scenario card or a picture only: use the chosen language
+        return chosen_plan()
+
+    native, latin = {}, 0
+    for ch in question:
+        if not ch.isalpha():
+            continue
+        hit = script_of(ch)
+        if hit:
+            native[hit] = native.get(hit, 0) + 1
+        elif ch.isascii():
+            latin += 1
+    if native and sum(native.values()) >= latin:          # written in a native script
+        key, code = max(native, key=native.get)
+        if chosen in SCRIPT_SIBLINGS.get(key, ()):
+            code = chosen
+        return "native", code
+
+    words = re.findall(r"[a-z']+", question.lower())
+    english = sum(1 for w in words if w in ENGLISH_WORDS)
+    scores = {}
+    for w in words:
+        for code in ROMAN_WORD_LANGS.get(w, ()):
+            scores[code] = scores.get(code, 0) + 1
+    if scores:
+        best = max(scores, key=lambda c: (scores[c], c == chosen, c == "hi"))
+        if best == "hi" and chosen in HINDI_BELT:
+            best = chosen
+        hits = scores.get(best, 0) if best in scores else scores.get("hi", 0)
+        if (hits >= 2 and hits >= english) or (hits == 1 and english == 0 and len(words) <= 6):
+            return "roman", best
+    if english >= 1:                                       # plain English: answer in English only
+        return "en", "en"
+    return chosen_plan()                                   # no clear signal (hello, OTP ...): the chosen language
+
+
+def reply_lang_code(mode, code):
+    """The language label the page keeps on the answer (used when the person switches language later)."""
+    if mode == "en":
+        return "en"
+    return "hinglish" if mode == "roman" else code
+
+
+def language_block(mode, code):
+    """The ONE language instruction added to the AI instructions for this request."""
+    if mode == "en":
         return (
-            "\n\nLANGUAGE: Write in simple English. If the person clearly writes in Hindi, Hinglish or "
-            "another Indian language, answer in that language in the same easy, mixed style described "
-            "below. Keep the JSON keys and the verdict word in English."
-            "\n(Mixed style: everyday spoken words; for a hard or formal word write the word, a slash and "
-            "the simple English word, for example \u0928\u093f\u0930\u094d\u0923\u092f/Decision.)"
+            "\n\nLANGUAGE: Write title, reason, red_flags, steps, tips and follow_ups in simple English ONLY. "
+            "The person wrote in English, so use no other language or script, whatever language the app is set to. "
+            + KEEP_ENGLISH
         )
-    name, native, script, _rtl = LANGUAGES[lang]
-    if lang == "hinglish":
+    name, native, script, _rtl = LANGUAGES[code]
+    if mode == "roman":
+        label = "Hinglish (Hindi)" if code == "hi" else name
+        example = ROMAN_EXAMPLES.get(code)
         return (
-            "\n\nLANGUAGE: Write title, reason, red_flags, steps, tips and follow_ups in Hinglish: Hindi "
-            "spoken the way people text on WhatsApp, spelled in English (Roman) letters, for example "
-            "'Paise bhejne se pehle ruk jao.' Do NOT use Devanagari. For a hard Hindi word, write it with "
-            "the simple English word after a slash, for example 'nirnay/decision'. Keep UPI, OTP, PIN, QR, "
-            "KYC, SMS, app, link, bank, 1930 and website names as they are. Even if the person writes in "
-            "English, answer in Hinglish. Keep the JSON keys, the verdict word and the source in English."
+            "\n\nLANGUAGE: The person wrote %s using English (Roman) letters, the way people text on WhatsApp. "
+            "Answer in the same manner: write title, reason, red_flags, steps, tips and follow_ups in everyday "
+            "spoken %s spelled in English letters%s. Do NOT use %s script. For a hard or formal word write it, "
+            "a slash, then the simple English word (for example nirnay/decision). " % (
+                label, name, (", for example '%s'" % example) if example else "", script)
+            + KEEP_ENGLISH
         )
     return (
-        "\n\nLANGUAGE: Write title, reason, red_flags, steps, tips and follow_ups in %s (%s), in the %s "
-        "script. Use friendly everyday spoken %s, not formal or bookish language. Whenever a word is hard, "
-        "formal or technical, write the %s word, then a slash, then the simple English word, for example "
-        "\u0928\u093f\u0930\u094d\u0923\u092f/Decision, so a beginner understands. Do this only for hard words, "
-        "not for every word. Keep UPI, OTP, PIN, CVV, QR, KYC, SMS, WhatsApp, app, link, bank, 1930, "
-        "cybercrime.gov.in and website names in English letters. Even if the person writes in English, "
-        "answer in %s. Keep the JSON keys, the verdict word and the source in English."
-        % (name, native, script, name, name, name)
+        "\n\nLANGUAGE: Write title, reason, red_flags, steps, tips and follow_ups in %s (%s), in the %s script. "
+        "Use friendly everyday spoken %s, not formal or bookish language. Whenever a word is hard, formal or "
+        "technical, write the %s word, then a slash, then the simple English word, for example "
+        "\u0928\u093f\u0930\u094d\u0923\u092f/Decision, so a beginner understands. Do this only for hard words. "
+        % (name, native, script, name, name)
+        + KEEP_ENGLISH
     )
 
 
@@ -253,6 +389,9 @@ GROQ_TRANSLATE_MODEL = os.getenv("GROQ_TRANSLATE_MODEL", "").strip() or GROQ_MOD
 GEMINI_API_KEY_ENV = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL_ENV = os.getenv("GEMINI_MODEL", "").strip()
 GROQ_TEMPERATURE = env_float("GROQ_TEMPERATURE", 0.5)
+# gpt-oss models "think" before they answer and the thinking costs tokens and time. "low" is plenty for
+# this app. Use medium/high only if answers get worse. Ignored for other models.
+GROQ_REASONING_EFFORT = os.getenv("GROQ_REASONING_EFFORT", "low").strip().lower()
 GROQ_MAX_TOKENS = env_int("GROQ_MAX_TOKENS", 2048)
 # Ask Groq to return valid JSON only. If Groq rejects this, the server retries without it.
 GROQ_JSON_MODE = env_flag("GROQ_JSON_MODE", default=True)
@@ -261,12 +400,12 @@ GROQ_JSON_MODE = env_flag("GROQ_JSON_MODE", default=True)
 SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT).strip()
 
 
-def system_prompt_for(lang, has_images):
-    """The base instructions + the language rules (+ the picture rules when screenshots are attached)."""
+def system_prompt_for(mode, code, has_images):
+    """The base instructions + the language rule for this answer (+ the picture rules when screenshots are attached)."""
     text = SYSTEM_PROMPT
     if not text:
         return ""
-    text += language_block(lang)
+    text += language_block(mode, code)
     if has_images:
         text += VISION_ADDENDUM
     return text
@@ -319,8 +458,8 @@ MAX_IMAGES = 3                                  # screenshots per question
 MAX_IMAGE_B64_CHARS = 1_600_000                 # about 1.2 MB per picture (the page shrinks them first)
 MAX_TOTAL_IMAGE_CHARS = 3_600_000               # Groq refuses base64 requests above about 4 MB
 IMAGE_DATA_URL_RE = re.compile(r"^data:image/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$")
-TRANSLATE_MAX_STRINGS = 40                      # strings per translation request
-TRANSLATE_MAX_CHARS = 9000
+TRANSLATE_MAX_STRINGS = 80                      # strings per translation request (one Gemini call each)
+TRANSLATE_MAX_CHARS = 24000
 TRANSLATE_PER_MINUTE = env_int("TRANSLATE_PER_MINUTE", 30)
 TRANSLATE_PER_DAY = env_int("TRANSLATE_PER_DAY", 400)
 MAX_HISTORY_MESSAGES = 10
@@ -398,8 +537,13 @@ def build_upstream_headers():
     return headers
 
 
-def build_payload(messages, json_mode=False, model=None):
-    """Create the JSON body for the AI provider."""
+def reasoning_applied(model=None):
+    """True if the low-reasoning setting is sent for this model."""
+    return USING_GROQ and "gpt-oss" in (model or GROQ_MODEL) and GROQ_REASONING_EFFORT in ("low", "medium", "high")
+
+
+def build_payload(messages, json_mode=False, model=None, lite=False):
+    """Create the JSON body for the AI provider. lite=True leaves out the optional settings."""
     if USING_GROQ:
         payload = {
             "model": model or GROQ_MODEL,
@@ -409,16 +553,18 @@ def build_payload(messages, json_mode=False, model=None):
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+        if not lite and reasoning_applied(model):
+            payload["reasoning_effort"] = GROQ_REASONING_EFFORT
         return payload
     return {"messages": messages}   # the Supabase function only needs the messages
 
 
-def call_ai(messages, json_mode, model=None):
+def call_ai(messages, json_mode, model=None, lite=False):
     """Send one request to the AI provider and return the raw HTTP response."""
     return requests.post(
         API_URL,
         headers=build_upstream_headers(),
-        json=build_payload(messages, json_mode, model),
+        json=build_payload(messages, json_mode, model, lite),
         timeout=(CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS),
     )
 
@@ -1311,11 +1457,13 @@ def translate_prompt(lang):
 
 
 def translate_batch(lang, batch):
-    """Translate {key: english} using Gemini only. Groq is reserved for chatbot requests."""
+    """Translate {key: english} using No remote translation is used by the page; translations are bundled in OFFLINE_DICT."""
     system = translate_prompt(lang)
     user = json.dumps(batch, ensure_ascii=False)
     if not gemini_ready():
         raise RuntimeError("Gemini translation is not configured. Add GEMINI_API_KEY in Render Environment.")
+    if not gemini_allowed():
+        raise RuntimeError("Gemini is resting (limit or error cool-down).")
     try:
         answer = gemini_text(system, user)
     except GeminiError as problem:
@@ -1338,7 +1486,7 @@ def translate_batch(lang, batch):
 
 
 # ---------------------------------------------------------------------------
-# Gemini (optional): better translations for the page, the scenario cards and the chat answers
+# Legacy Gemini translation helpers (not called by the page translation flow). Chat answers use Groq.
 # ---------------------------------------------------------------------------
 # The key comes only from the server environment (GEMINI_API_KEY). It is never sent to the browser.
 # We use Google's standard text endpoint (generateContent). The same key from Google AI Studio also
@@ -1408,32 +1556,73 @@ def _gemini_call(key, model, system, user):
     return text
 
 
+# Guard rails so Gemini can never be hammered:
+#   * at most GEMINI_PER_MINUTE requests per minute for ALL visitors together
+#   * after an error the app stops calling Gemini for a while (key problem 15 min, limit 90 s, network 15 s)
+#   * at most 2 model names are tried, and a model that does not exist is never tried again
+GEMINI_PER_MINUTE = env_int("GEMINI_PER_MINUTE", 8)
+_gemini_guard = threading.Lock()
+_gemini_calls = collections.deque()
+_gemini_block_until = 0.0
+_gemini_bad_models = set()
+
+
+def gemini_allowed():
+    """False while Gemini is cooling down after an error, or when this minute's request budget is used."""
+    now = time.time()
+    with _gemini_guard:
+        if now < _gemini_block_until:
+            return False
+        while _gemini_calls and _gemini_calls[0] <= now - 60:
+            _gemini_calls.popleft()
+        return len(_gemini_calls) < GEMINI_PER_MINUTE
+
+
+def gemini_note_call():
+    with _gemini_guard:
+        _gemini_calls.append(time.time())
+
+
+def gemini_cool_down(seconds):
+    global _gemini_block_until
+    with _gemini_guard:
+        _gemini_block_until = max(_gemini_block_until, time.time() + seconds)
+
+
 def gemini_text(system, user, key=None, model=None):
-    """Ask Gemini for a JSON answer. Tries the chosen model first, then the default list. Raises GeminiError."""
+    """Ask Gemini for a JSON answer (page translations only). Raises GeminiError."""
     if key is None:
         key, model, _source = gemini_settings()
     if not key:
         raise GeminiError("No Gemini key.", 0, "auth")
     fingerprint = key[-6:]
     order = []
-    for name in [_gemini_good_model.get(fingerprint), model] + GEMINI_MODELS_DEFAULT:
-        if name and name not in order:
+    for name in [model, _gemini_good_model.get(fingerprint)] + GEMINI_MODELS_DEFAULT:
+        if name and name not in order and name not in _gemini_bad_models:
             order.append(name)
-    # a model the admin typed is tried first
-    if model and model in order:
-        order.remove(model)
-        order.insert(0, model)
     last = None
-    for name in order:
+    for name in order[:2]:                 # more tries would only burn the free quota
+        if not gemini_allowed():
+            raise last or GeminiError("Gemini is resting for a moment.", 429, "quota")
+        gemini_note_call()
         try:
             text = _gemini_call(key, name, system, user)
             _gemini_good_model[fingerprint] = name
             return text
         except GeminiError as problem:
             last = problem
-            if problem.kind in ("auth", "network"):
-                break                      # another model will not fix a bad key or a lost connection
             app.logger.info("Gemini model %s: %s %s", name, problem.status, problem.kind)
+            if problem.kind == "auth":
+                gemini_cool_down(900)
+                break
+            if problem.kind == "quota":
+                gemini_cool_down(90)
+                break
+            if problem.kind == "network":
+                gemini_cool_down(15)
+                break
+            if problem.kind == "model":    # this model name does not exist for this key: try the next one
+                _gemini_bad_models.add(name)
     raise last or GeminiError("Gemini is not available.", 0, "bad")
 
 
@@ -1447,72 +1636,6 @@ def gemini_friendly(problem):
     if problem.kind == "network":
         return "This server could not reach Google. Check the internet connection and try again."
     return "Gemini answered with an error: %s" % str(problem)[:160]
-
-
-def _polish_system(lang):
-    return (
-        "You are a careful translator and editor for a UPI scam-safety website for students and families in India. "
-        + translate_style(lang) +
-        "The input is a JSON draft of a safety answer. The draft may be in English or already in the target "
-        "language with mistakes: rewrite every text so it reads naturally and correctly in the target language. "
-        "Keep the meaning, the advice and the order exactly. Do not add or remove points. Keep every "
-        "leading emoji, and keep the same number of items in every list. Keep UPI, OTP, PIN, CVV, QR, KYC, SMS, "
-        "WhatsApp, AnyDesk, TeamViewer, APK, app, link, bank, numbers like 1930, web addresses and emojis as they "
-        "are. Do not use the characters ; or | inside a text. Reply with ONE JSON object with exactly the same keys "
-        "(title, reason, red_flags, steps, tips, follow_ups) and nothing else."
-    )
-
-
-def _tidy_polished(text):
-    return repair_text(text).replace(";", ",").replace("|", "/").strip()
-
-
-def gemini_polish_result(result, lang):
-    """Let Gemini fix the wording of a chat answer in the chosen language. Changes `result` in place.
-    If anything looks wrong, the AI's first version is kept. Returns True if the wording was replaced."""
-    if lang == "en" or lang not in LANGUAGES or not gemini_ready():
-        return False
-    list_keys = ("red_flags", "steps", "tips", "follow_ups")
-    draft = {"title": result.get("title", ""), "reason": result.get("reason", "")}
-    for name in list_keys:
-        draft[name] = list(result.get(name) or [])
-    try:
-        answer = gemini_text(_polish_system(lang), json.dumps(draft, ensure_ascii=False))
-    except GeminiError as problem:
-        app.logger.warning("Gemini polish to %s failed (%s %s). Keeping the first answer.", lang, problem.status, problem.kind)
-        return False
-    data = parse_ai_json(answer)
-    if not isinstance(data, dict):
-        return False
-    changed = False
-    for name in ("title", "reason"):
-        value = data.get(name)
-        if isinstance(value, str) and value.strip() and len(value) <= 420 and (draft[name] or name == "reason"):
-            value = _tidy_polished(value)
-            old_emoji, _rest = split_emoji_prefix(draft[name])
-            new_emoji, _rest2 = split_emoji_prefix(value)
-            if old_emoji and not new_emoji:
-                value = old_emoji + " " + value
-            result[name] = value
-            changed = True
-    for name in list_keys:
-        values = data.get(name)
-        old = draft[name]
-        if not old or not isinstance(values, list) or len(values) != len(old):
-            continue
-        if not all(isinstance(v, str) and v.strip() and len(v) <= 420 for v in values):
-            continue
-        fixed = []
-        for before, after in zip(old, values):
-            after = _tidy_polished(after)
-            old_emoji, _rest = split_emoji_prefix(before)
-            new_emoji, _rest2 = split_emoji_prefix(after)
-            if old_emoji and not new_emoji:
-                after = old_emoji + " " + after
-            fixed.append(after)
-        result[name] = fixed
-        changed = True
-    return changed
 
 
 # ---------------------------------------------------------------------------
@@ -1598,6 +1721,7 @@ def ask():
     question = question.strip() if isinstance(question, str) else ""
     lang = body.get("lang")
     lang = lang if isinstance(lang, str) and lang in LANGUAGES else "en"
+    from_ui = body.get("ui") is True          # a button / scenario card: always use the language chosen on the home page
     images, image_error = clean_images(body.get("images"))
     if image_error:
         return fail(image_error, 400, "bad_image")
@@ -1618,7 +1742,8 @@ def ask():
 
     # 3. Build the message list for the AI provider
     messages = []
-    system_text = system_prompt_for(lang, bool(images))
+    mode, code = plan_reply(question, lang, from_ui)      # English / native script / Roman letters
+    system_text = system_prompt_for(mode, code, bool(images))
     if USING_GROQ and system_text:
         messages.append({"role": "system", "content": system_text})
     if SEND_HISTORY and not images:
@@ -1636,9 +1761,9 @@ def ask():
     use_json = USING_GROQ and GROQ_JSON_MODE
     try:
         upstream = call_ai(messages, use_json, model)
-        if use_json and upstream.status_code == 400:
-            app.logger.warning("Groq did not accept JSON mode; retrying without it.")
-            upstream = call_ai(messages, False, model)
+        if upstream.status_code == 400 and (use_json or reasoning_applied(model)):
+            app.logger.warning("Groq did not accept JSON mode or reasoning_effort; retrying with plain settings.")
+            upstream = call_ai(messages, False, model, lite=True)
     except requests.exceptions.Timeout:
         return fail(
             "The AI service took too long to respond. Please try again.",
@@ -1673,6 +1798,7 @@ def ask():
 
     # 7. Build the final card: verdict badge + reason + red flags + steps, all with emojis
     result = build_result(answer, question)
+    result["reply_lang"] = reply_lang_code(mode, code)    # the page keeps this on the answer
     if DEBUG_RESPONSES:
         app.logger.info("DEBUG final verdict=%s flags=%d steps=%d",
                         result["verdict"], len(result["red_flags"]), len(result["steps"]))
@@ -1683,13 +1809,20 @@ def ask():
         "verdict": result["verdict"],          # shown as the badge at the top left
         "badge": result["badge"],
         "source": result["source"],            # shown on the "Source:" line, not inside the answer
+        "reply_lang": result["reply_lang"],
         "result": result,                      # the same data, already split into parts
     })
 
 
+_i18n_failed = {}                          # (lang, key, hash) -> time until which Gemini is NOT asked again
+_translate_locks = collections.defaultdict(threading.Lock)
+TRANSLATE_RETRY_SECONDS = env_int("TRANSLATE_RETRY_SECONDS", 300)
+
+
 @app.route("/api/translate", methods=["POST"])
 def api_translate():
-    """Translate page texts into one language. Body: {"lang": "ta", "strings": {key: english}}."""
+    """Translate page texts into one language. Body: {"lang": "ta", "strings": {key: english}}.
+    Order of work: saved translations first (free), then ONE Gemini request for what is still missing."""
     if rate_limited("translate", TRANSLATE_PER_MINUTE, 60) or rate_limited("translate_day", TRANSLATE_PER_DAY, 86400):
         return fail("Too many translation requests. Please wait a minute.", 429, "rate_limited")
     body = request.get_json(silent=True)
@@ -1714,26 +1847,39 @@ def api_translate():
         entry = cache.get(key)
         if entry and entry.get("h") == text_hash(english):
             result[key] = entry["t"]
-        else:
+        elif re.search(r"[A-Za-z]{2}", english):          # numbers, emojis and symbols need no translation
             missing[key] = english
 
-    if missing:
-        if not (key_is_configured() or gemini_ready()):
-            return jsonify({"ok": True, "lang": lang, "strings": result, "missing": sorted(missing)})
-        try:
-            done = translate_batch(lang, missing)
-        except requests.exceptions.RequestException:
-            return jsonify({"ok": True, "lang": lang, "strings": result, "missing": sorted(missing)})
-        except RuntimeError as problem:
-            app.logger.warning("Translation to %s failed: %s", lang, problem)
-            return jsonify({"ok": True, "lang": lang, "strings": result, "missing": sorted(missing)})
-        if done:
-            with _i18n_lock:
-                for key, text in done.items():
-                    cache[key] = {"h": text_hash(missing[key]), "t": text}
-            save_translations(lang)
-            result.update(done)
-        missing = {k: v for k, v in missing.items() if k not in done}
+    if missing and gemini_ready():
+        now = time.time()
+        fresh = {k: v for k, v in missing.items() if _i18n_failed.get((lang, k, text_hash(v)), 0) <= now}
+        if fresh:
+            with _translate_locks[lang]:                  # one Gemini call per language at a time
+                for k in list(fresh):                     # someone else may have translated them while we waited
+                    entry = cache.get(k)
+                    if entry and entry.get("h") == text_hash(fresh[k]):
+                        result[k] = entry["t"]
+                        fresh.pop(k)
+                if fresh and gemini_allowed():
+                    try:
+                        done = translate_batch(lang, fresh)
+                    except (requests.exceptions.RequestException, RuntimeError) as problem:
+                        app.logger.warning("Translation to %s failed: %s", lang, problem)
+                        done = {}
+                    if done:
+                        with _i18n_lock:
+                            for k, text in done.items():
+                                cache[k] = {"h": text_hash(fresh[k]), "t": text}
+                        save_translations(lang)
+                        result.update(done)
+                    retry_at = time.time() + TRANSLATE_RETRY_SECONDS
+                    for k, v in fresh.items():            # do not ask again (soon) for texts that failed
+                        if k not in done:
+                            _i18n_failed[(lang, k, text_hash(v))] = retry_at
+                    if len(_i18n_failed) > 5000:
+                        for old in [x for x, t in _i18n_failed.items() if t <= time.time()][:2000]:
+                            _i18n_failed.pop(old, None)
+    missing = {k: v for k, v in missing.items() if k not in result}
     return jsonify({"ok": True, "lang": lang, "strings": result, "missing": sorted(missing)})
 
 
@@ -1832,7 +1978,7 @@ if __name__ == "__main__":
         print("\nAI provider: Supabase")
     print("Answer format: verdict badge + reason + red flags + steps (emojis) + separate source line")
     print("Safety guard: ON (PIN / OTP / card / phone numbers are refused)")
-    print("Gemini translations: %s" % ("ON (GEMINI_API_KEY is set)" if gemini_ready() else "OFF - set GEMINI_API_KEY in the server environment"))
+    print("Gemini page translations: %s (chat answers always use Groq)" % ("ON, max %d requests/min" % GEMINI_PER_MINUTE if gemini_ready() else "OFF - set GEMINI_API_KEY in the server environment"))
     print("Team results page: %s" % ("ON (ADMIN_KEY is set)" if ADMIN_KEY else "OFF - set ADMIN_KEY in a.env to turn it on"))
     print("On this Mac, open:  http://127.0.0.1:%d" % PORT)
     if HOST == "0.0.0.0":

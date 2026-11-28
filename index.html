@@ -1040,6 +1040,23 @@
     /* Gemini key box in the language menu */
     #gem-status.ok { color: #2ee59d; } #gem-status.err { color: #ff8a95; }
 </style>
+<style>
+
+    /* Cleaner language picker */
+    #lang-modal .sheet-panel { width: min(560px, calc(100vw - 28px)); max-height: min(78dvh, 720px); padding: 22px; border: 1px solid rgba(46,229,157,.24); border-radius: 22px; background: linear-gradient(155deg, #101b35 0%, #080e20 100%); box-shadow: 0 24px 80px rgba(0,0,0,.55); }
+    #lang-modal .sheet-panel h3 { margin: 0 0 6px; font-size: 1.25rem; letter-spacing: -.02em; }
+    #lang-modal .sheet-panel > .note { color: #aab8d8; font-size: .88rem; line-height: 1.5; }
+    #lang-search { min-height: 44px; border-radius: 13px; background: rgba(255,255,255,.055); border-color: rgba(255,255,255,.13); outline: none; }
+    #lang-search:focus { border-color: #2ee59d; box-shadow: 0 0 0 3px rgba(46,229,157,.12); }
+    #lang-grid { grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 9px; max-height: 48dvh; padding: 2px 3px 4px 0; }
+    .lang-opt { min-height: 58px; padding: 10px 12px; border-radius: 13px; background: rgba(255,255,255,.045); transition: border-color .18s, background .18s, transform .18s; }
+    .lang-opt b { font-size: .96rem; font-weight: 700; }
+    .lang-opt small { margin-top: 3px; font-size: .74rem; }
+    .lang-opt:hover { transform: translateY(-1px); background: rgba(46,229,157,.08); }
+    .lang-opt[aria-current="true"] { background: rgba(46,229,157,.13); box-shadow: inset 0 0 0 1px rgba(46,229,157,.12); }
+    @media (max-width: 480px) { #lang-modal .sheet-panel { padding: 18px; } #lang-grid { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+
+</style>
 </head>
 <body>
 
@@ -4864,24 +4881,7 @@
   { c: "kn", n: "ಕನ್ನಡ", e: "Kannada", s: "knda" },
   { c: "or", n: "ଓଡ଼ିଆ", e: "Odia", s: "orya" },
   { c: "ml", n: "മലയാളം", e: "Malayalam", s: "mlym" },
-  { c: "pa", n: "ਪੰਜਾਬੀ", e: "Punjabi", s: "guru" },
-  { c: "as", n: "অসমীয়া", e: "Assamese", s: "beng" },
-  { c: "mai", n: "मैथिली", e: "Maithili", s: "deva" },
-  { c: "sat", n: "ᱥᱟᱱᱛᱟᱲᱤ", e: "Santali", s: "olck" },
-  { c: "ks", n: "کٲشُر", e: "Kashmiri", s: "arab", rtl: true },
-  { c: "ne", n: "नेपाली", e: "Nepali", s: "deva" },
-  { c: "sd", n: "सिन्धी", e: "Sindhi", s: "deva" },
-  { c: "kok", n: "कोंकणी", e: "Konkani", s: "deva" },
-  { c: "doi", n: "डोगरी", e: "Dogri", s: "deva" },
-  { c: "mni", n: "ꯃꯤꯇꯩꯂꯣꯟ", e: "Manipuri (Meitei)", s: "mtei" },
-  { c: "brx", n: "बड़ो", e: "Bodo", s: "deva" },
-  { c: "sa", n: "संस्कृतम्", e: "Sanskrit", s: "deva" },
-  { c: "bho", n: "भोजपुरी", e: "Bhojpuri", s: "deva" },
-  { c: "raj", n: "राजस्थानी", e: "Rajasthani", s: "deva" },
-  { c: "hne", n: "छत्तीसगढ़ी", e: "Chhattisgarhi", s: "deva" },
-  { c: "mag", n: "मगही", e: "Magahi", s: "deva" },
-  { c: "awa", n: "अवधी", e: "Awadhi", s: "deva" },
-  { c: "tcy", n: "ತುಳು", e: "Tulu", s: "knda" }
+  { c: "pa", n: "ਪੰਜਾਬੀ", e: "Punjabi", s: "guru" }
 ];
 const LANG_BY = {};
 LANGS.forEach(function (l) { LANG_BY[l.c] = l; });
@@ -5014,9 +5014,11 @@ function loadScriptFont(script) {
   mo.observe(document.body, { childList: true, subtree: true, characterData: true });
 
   // ---- language switch ----
-  let busy = false;
+  let busy = false, queuedLanguage = null;
   async function setLanguage(code, silent) {
-    if (!LANG_BY[code] || busy) return; busy = true;
+    if (!LANG_BY[code]) return;
+    if (busy) { queuedLanguage = { code: code, silent: silent }; return; }
+    busy = true;
     try {
       const info = LANG_BY[code]; const fr = loadScriptFont(info.s);
       if (code !== "en" && !silent) toast("✔ " + info.n, 1200);
@@ -5029,7 +5031,13 @@ function loadScriptFont(script) {
       await process(nodes, els); await Promise.race([fr, new Promise(function (r) { setTimeout(r, 1500); })]);
       if (code !== "en" && !silent) toast("✔ " + info.n, 1600);
       document.dispatchEvent(new CustomEvent("langchange", { detail: code }));
-    } finally { busy = false; }
+    } finally {
+      busy = false;
+      if (queuedLanguage) {
+        const next = queuedLanguage; queuedLanguage = null;
+        if (next.code !== lang) setLanguage(next.code, next.silent);
+      }
+    }
   }
   window.setAppLanguage = setLanguage;
   function buildGrid() {
@@ -5162,7 +5170,12 @@ function loadScriptFont(script) {
     hinglish: { "Scams": "Scams", "Rules": "Rules", "Quiz": "Quiz", "Poster": "Poster", "Dashboard": "Dashboard", "Check a scam": "Scam check karein", "UPI Safety Coach": "UPI Safety Coach", "Check a situation →": "Situation check karein →", "Take the safety quiz": "Safety quiz dein", "scam patterns checked": "scam patterns check kiye", "simple rules to remember": "yaad rakhne ke aasaan rules", "cyber helpline": "cyber helpline", "Know the tricks.": "Chaalein pehchaanein.", "← Home": "← Home", "Open chatbot": "Chatbot kholein", "New chat": "Nayi chat", "Send": "Bhejein", "Safety quiz": "Safety quiz", "Safety poster": "Safety poster" },
     mr: { "Scams": "फसवणूक", "Rules": "नियम", "Quiz": "क्विझ", "Poster": "पोस्टर", "Dashboard": "डॅशबोर्ड", "Check a scam": "फसवणूक तपासा", "UPI Safety Coach": "UPI सुरक्षा कोच", "Check a situation →": "परिस्थिती तपासा →", "Take the safety quiz": "सुरक्षा क्विझ द्या", "cyber helpline": "सायबर हेल्पलाइन", "← Home": "← होम", "Open chatbot": "चॅटबॉट उघडा", "New chat": "नवीन चॅट", "Send": "पाठवा" },
     gu: { "Scams": "છેતરપિંડી", "Rules": "નિયમો", "Quiz": "ક્વિઝ", "Poster": "પોસ્ટર", "Dashboard": "ડેશબોર્ડ", "Check a scam": "છેતરપિંડી તપાસો", "UPI Safety Coach": "UPI સુરક્ષા કોચ", "Check a situation →": "પરિસ્થિતિ તપાસો →", "Take the safety quiz": "સુરક્ષા ક્વિઝ આપો", "cyber helpline": "સાયબર હેલ્પલાઇન", "← Home": "← હોમ", "Open chatbot": "ચેટબોટ ખોલો", "New chat": "નવી ચેટ", "Send": "મોકલો" } };
-  window.OFFLINE_DICT = D;
+  // Merge, never replace: the earlier bundled dictionaries contain additional
+  // translations (for example Bengali, Tamil, Telugu, Kannada, Malayalam, Punjabi and Urdu).
+  window.OFFLINE_DICT = window.OFFLINE_DICT || {};
+  Object.keys(D).forEach(function (code) {
+    window.OFFLINE_DICT[code] = Object.assign(window.OFFLINE_DICT[code] || {}, D[code]);
+  });
   const P = (h, s, r, c, w) => ({ head: h, sub: s, rules: r, check: c, warn: w });
   window.POSTER_DICT = {
     "bn": { "STOP. THINK. DON’T PAY.": "থামুন। ভাবুন। টাকা দেবেন না।", "Five rules to stay safe on UPI": "UPI-তে নিরাপদ থাকার ৫টি নিয়ম", "Your UPI PIN is only for SENDING money. Never to receive.": "UPI PIN শুধু টাকা পাঠানোর জন্য, টাকা পাওয়ার জন্য কখনো নয়।", "Never share your OTP, PIN or CVV with anyone, not even the “bank”.": "OTP, PIN বা CVV কাউকে বলবেন না, “ব্যাংক”কেও নয়।", "Scanning a QR code or approving a “collect request” sends money OUT.": "QR স্ক্যান বা “কালেক্ট রিকোয়েস্ট” অনুমোদন করলে আপনার টাকা বেরিয়ে যায়।", "Don’t install screen-sharing apps (AnyDesk, TeamViewer) or open unknown links.": "স্ক্রিন-শেয়ারিং অ্যাপ (AnyDesk, TeamViewer) ইনস্টল করবেন না, অচেনা লিংক খুলবেন না।", "Cheated? Call 1930 at once and report at cybercrime.gov.in.": "প্রতারিত হলে সঙ্গে সঙ্গে 1930-এ ফোন করুন ও cybercrime.gov.in-এ অভিযোগ করুন।" },

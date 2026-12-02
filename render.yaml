@@ -1,7 +1,7 @@
 # One-click setup for Render (https://render.com): New + > Blueprint > pick this repo.
 services:
   - type: web
-    name: scam-slayer
+    name: scam-slayer-6kza
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
@@ -29,7 +29,7 @@ services:
         sync: true
 
   - type: web
-    name: scam-slayer-2
+    name: scam-slayer
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt

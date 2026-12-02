@@ -1,4 +1,3 @@
-# One-click setup for Render (https://render.com): New + > Blueprint > pick this repo.
 services:
   - type: web
     name: scam-slayer-6kza
@@ -24,9 +23,9 @@ services:
         value: "300"
       # Secrets: enter these in Render's Environment settings.
       - key: GROQ_API_KEY
-        sync: true
+        sync: false
       - key: ADMIN_KEY
-        sync: true
+        sync: false
 
   - type: web
     name: scam-slayer
@@ -52,6 +51,6 @@ services:
         value: "300"
       # Secrets: enter these in Render's Environment settings.
       - key: GROQ_API_KEY
-        sync: true
+        sync: false
       - key: ADMIN_KEY
-        sync: true
+        sync: false
